@@ -861,7 +861,7 @@ void ApplicationUI::onSelfUpdateDownloadReady(QString tempBarPath) {
         "rm -f \"$BAR_SRC\"\n"
         "touch \"$LOG\"\n"
         "chmod 666 \"$LOG\"\n"
-        "/bin/on -d /bin/sh -c 'exec </dev/null >/accounts/1000/shared/misc/BerryBeep/selfupdate.log 2>&1; BAR_DST=/var/rootdata/berrybeep_selfupdate.bar; JOB=/pps/system/installer/upd/current/berrybeep_upd_$$; print START; sleep 2; slay -f BerryBeepUIService >/dev/null 2>&1; sleep 1; rm -f /pps/system/installer/upd/current/berrybeep_upd_*; touch \"$JOB\"; chmod 666 \"$JOB\"; print \"action::install\\npackage_location::${BAR_DST}\\nextras::\" > \"$JOB\"; print WRITTEN; n=0; while [ $n -lt 120 ]; do if grep \"^result::\" \"$JOB\" >/dev/null 2>&1; then break; fi; n=$((n+1)); sleep 1; done; print DONE_$n; cat \"$JOB\"; if grep \"^result::success\" \"$JOB\" >/dev/null 2>&1; then DNAME=$(grep \"^actual_dname::\" \"$JOB\" | while IFS=: read k x v; do echo \"$v\"; done); if [ -n \"$DNAME\" ]; then sleep 1; print \"msg::start\\ndat::${DNAME},ORIENTATION=0\\nid::relaunch\" > /pps/services/launcher/control; fi; rm -f \"$BAR_DST\" \"$JOB\"; elif grep \"^result::\" \"$JOB\" >/dev/null 2>&1; then rm -f \"$BAR_DST\" \"$JOB\"; fi'\n"
+        "/bin/on -d /bin/sh -c 'exec </dev/null >/accounts/1000/shared/misc/BerryBeep/selfupdate.log 2>&1; BAR_DST=/var/rootdata/berrybeep_selfupdate.bar; JOB=/pps/system/installer/upd/current/berrybeep_upd_$$; print START; sleep 2; slay -f BerryBeepUIService >/dev/null 2>&1; sleep 1; rm -f /pps/system/installer/upd/current/berrybeep_upd_*; touch \"$JOB\"; chmod 666 \"$JOB\"; print \"action::install\\npackage_location::${BAR_DST}\\nextras::\" > \"$JOB\"; print WRITTEN_AND_EXIT'\n"
         "echo INSTALL_TRIGGERED\n"
     ).arg(tempBarPath);
 
