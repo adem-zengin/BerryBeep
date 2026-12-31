@@ -994,26 +994,40 @@ Tab {
 
                             }
                             Container {
-                                minWidth: ui.sdu(4.0)
+                                minWidth: ui.sdu(5.0)
+                                preferredHeight: ui.sdu(4.0)
+                                maxHeight: ui.sdu(4.0)
+                                verticalAlignment: VerticalAlignment.Center
+                                layout: DockLayout {}
                                 Label {
-                                    text: "✖ "
+                                    text: "×"
+                                    horizontalAlignment: HorizontalAlignment.Right
+                                    verticalAlignment: VerticalAlignment.Center
+                                    textStyle.fontSize: FontSize.Large
+                                    textStyle.fontWeight: FontWeight.W500
                                     textStyle.color: Color.White
-                                    textStyle.textAlign: TextAlign.Right
+                                    topMargin: 0
+                                    bottomMargin: 0
                                     leftMargin: 0
                                     rightMargin: 0
-                                    onTouch: {
-                                        avatarLarge.imageSource = "";
-                                        avatarLargeLabel.text = "";
-                                        avatarLargeInitial.text = "";
-                                        chatInfo.visible = false;
-                                        overlayCont.visible = false;
-                                    }
+                                    translationY: -ui.du(0.3)
                                 }
+                                gestureHandlers: [
+                                    TapHandler {
+                                        onTapped: {
+                                            avatarLarge.imageSource = "";
+                                            avatarLargeLabel.text = "";
+                                            avatarLargeInitial.text = "";
+                                            chatInfo.visible = false;
+                                            overlayCont.visible = false;
+                                        }
+                                    }
+                                ]
                             }
                                                         
                             Container {                            
-                                preferredWidth:ui.sdu(2.0)
-                                minWidth:ui.sdu(2.0)
+                                preferredWidth:ui.sdu(1.2)
+                                minWidth:ui.sdu(1.2)
                             }
                         
                         

@@ -138,6 +138,8 @@ Page {
         emPage.chatID = cID;
         emPage.msgID = mID;
         emPage.nPane = navigationPane;
+        emPage.primaryColor = chatPage.primaryColor;
+        emPage.bubbleColor = chatPage.bubbleColor;
         navigationPane.push(emPage);
     }
 
@@ -2489,20 +2491,6 @@ Page {
                         spaceQuota: 1.0
                     }
                     minWidth: ui.du(10.0)
-                    Button {
-                        preferredWidth: ui.du(8.0)
-                        text: "✖"
-                        color: Color.create("#282828")
-                        onClicked: {
-                            isEditing=false
-                            editCont.visible=false
-                            attachButton.visible=true;
-                            inputField.text = "";
-                            inputField.requestFocus();
-                            listView.opacity=1.0;
-                            sendButtonUrl="asset:///images/ic_microphone.png";
-                        }   
-                    }
                 }
                 
                 Container {
@@ -2581,14 +2569,19 @@ Page {
                     Container {
                         id: replyCont
                         visible: isReplying                                  
+                        horizontalAlignment: HorizontalAlignment.Fill
                         background: isDark?Color.create("#202020"):Color.create("#f5f5f5")
                         bottomMargin: ui.du(0)
                         
                         //topPadding: ui.du(0.5)
                         layout: StackLayout { orientation: LayoutOrientation.LeftToRight}
                         Container {
+                            layoutProperties: StackLayoutProperties {
+                                spaceQuota: 1.0
+                            }
+                            horizontalAlignment: HorizontalAlignment.Fill
                             layout: StackLayout { orientation: LayoutOrientation.LeftToRight}
-                            rightPadding: ui.du(1.0)
+                            rightPadding: ui.du(0.6)
                             background: isDark?Color.create("#282828"):Color.create("#f0f0f0")
                             Container {                            
                                 preferredWidth:ui.du(1.0)
@@ -2653,20 +2646,37 @@ Page {
                             
                             
                             }
-                            Label {
-                                text: "✖ "
+                            Container {
+                                verticalAlignment: VerticalAlignment.Top
                                 horizontalAlignment: HorizontalAlignment.Right
-                                onTouch: {
-                                    isReplying = false;
-                                    replyToMessageID = "";
-                                    replyAttachVisible = false;
-                                
+                                topPadding: 0
+                                bottomPadding: 0
+                                leftPadding: ui.du(0.6)
+                                rightPadding: ui.du(0.2)
+                                layout: DockLayout {}
+                                Label {
+                                    text: "×"
+                                    horizontalAlignment: HorizontalAlignment.Right
+                                    verticalAlignment: VerticalAlignment.Top
+                                    textStyle.fontSize: FontSize.Large
+                                    textStyle.fontWeight: FontWeight.W500
+                                    textStyle.textAlign: TextAlign.Right
+                                    textStyle.color: isDark ? Color.create("#cccccc") : Color.create("#555555")
+                                    topMargin: 0
+                                    bottomMargin: 0
+                                    leftMargin: 0
+                                    rightMargin: 0
+                                    translationY: -ui.du(1.0)
                                 }
-                                textStyle.textAlign: TextAlign.Right
-                                textStyle.color: Color.DarkGray
-                                leftMargin: 0
-                                rightMargin: 0
-                            
+                                gestureHandlers: [
+                                    TapHandler {
+                                        onTapped: {
+                                            isReplying = false;
+                                            replyToMessageID = "";
+                                            replyAttachVisible = false;
+                                        }
+                                    }
+                                ]
                             }
                         }
                         
@@ -2683,10 +2693,7 @@ Page {
                         //property string upperType: ListItemData.type ? ListItemData.type.toString().toUpperCase() : ""
                         visible: attachSending
                         
-                        //preferredWidth:ListItemData.text===""?undefined:rootMessageItem.listView.displayWidth*0.7
-                        
-                        
-                        horizontalAlignment: HorizontalAlignment.Center                        
+                        horizontalAlignment: HorizontalAlignment.Fill
                         
                         layout: StackLayout {
                             orientation: LayoutOrientation.LeftToRight
@@ -2700,6 +2707,10 @@ Page {
                         }
                         
                         Container {
+                            layoutProperties: StackLayoutProperties {
+                                spaceQuota: 1.0
+                            }
+                            horizontalAlignment: HorizontalAlignment.Fill
                             layout: StackLayout {
                                 orientation: LayoutOrientation.TopToBottom
                             }
@@ -2785,23 +2796,40 @@ Page {
                                     }
                                 }
                                 
-                                Label {
-                                    text: "✖ "
+                                Container {
+                                    verticalAlignment: VerticalAlignment.Top
                                     horizontalAlignment: HorizontalAlignment.Right
-                                    onTouch: {
-                                        attachSending = false;
-                                        attachUrl = "";
-                                        var inText= inputField.text;
-                                        inputField.text =""
-                                        sendButtonUrl = "asset:///images/ic_microphone.png";
-                                        inputField.text = inText;
-                                    
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    leftPadding: ui.du(0.6)
+                                    rightPadding: ui.du(0.2)
+                                    layout: DockLayout {}
+                                    Label {
+                                        text: "×"
+                                        horizontalAlignment: HorizontalAlignment.Right
+                                        verticalAlignment: VerticalAlignment.Top
+                                        textStyle.fontSize: FontSize.Large
+                                        textStyle.fontWeight: FontWeight.W500
+                                        textStyle.textAlign: TextAlign.Right
+                                        textStyle.color: isDark ? Color.create("#cccccc") : Color.create("#555555")
+                                        topMargin: 0
+                                        bottomMargin: 0
+                                        leftMargin: 0
+                                        rightMargin: 0
+                                        translationY: -ui.du(1.0)
                                     }
-                                    textStyle.textAlign: TextAlign.Right
-                                    textStyle.color: Color.DarkGray
-                                    leftMargin: 0
-                                    rightMargin: 0
-                                
+                                    gestureHandlers: [
+                                        TapHandler {
+                                            onTapped: {
+                                                attachSending = false;
+                                                attachUrl = "";
+                                                var inText= inputField.text;
+                                                inputField.text =""
+                                                sendButtonUrl = "asset:///images/ic_microphone.png";
+                                                inputField.text = inText;
+                                            }
+                                        }
+                                    ]
                                 }
                             
                             }
@@ -2919,6 +2947,26 @@ Page {
                     navigation.defaultHighlightEnabled: !disableTrackpadFocus
                 }
                 
+                // 3b. Cancel Edit Button (next to confirm edit button)
+                ImageButton {
+                    id: cancelEditButton
+                    visible: isEditing
+                    defaultImageSource: "asset:///images/ic_cancel.png"
+                    verticalAlignment: VerticalAlignment.Center
+                    preferredWidth: ui.du(8.0)
+                    preferredHeight: ui.du(8.0)
+                    onClicked: {
+                        isEditing = false;
+                        editCont.visible = false;
+                        attachButton.visible = true;
+                        inputField.text = "";
+                        inputField.requestFocus();
+                        listView.opacity = 1.0;
+                        sendButtonUrl = "asset:///images/ic_microphone.png";
+                    }
+                    navigation.defaultHighlightEnabled: !disableTrackpadFocus
+                }
+
                 // 4. Send/Voice Button
                 ImageButton {
                     id: sendButton
@@ -3573,6 +3621,7 @@ Page {
                     }
 
                     property bool isDarkMode: chatPage.isDark
+                    property variant primaryColorObj: Color.create(chatPage.primaryColor)
 
                     onTriggered: {
                         var ch = reactionChipsModel.data(indexPath);
@@ -3607,7 +3656,7 @@ Page {
                                     rightPadding: ui.sdu(2.2)
                                     opacity: ListItemData.disabled === true ? 0.35 : 1.0
                                     background: ListItemData.selected
-                                                ? (chipItemRoot.ListItem.view.isDarkMode ? Color.create("#144d37") : Color.create("#25D366"))
+                                                ? chipItemRoot.ListItem.view.primaryColorObj
                                                 : (chipItemRoot.ListItem.view.isDarkMode ? Color.create("#253239") : Color.create("#eeeeee"))
                                     layout: DockLayout {}
 
@@ -3631,7 +3680,7 @@ Page {
                                         textStyle.fontSize: FontSize.Small
                                         textStyle.fontWeight: ListItemData.selected ? FontWeight.W500 : FontWeight.Normal
                                         textStyle.color: ListItemData.selected
-                                                         ? (chipItemRoot.ListItem.view.isDarkMode ? Color.create("#25D366") : Color.White)
+                                                         ? Color.White
                                                          : (chipItemRoot.ListItem.view.isDarkMode ? Color.create("#e0e0e0") : Color.create("#222222"))
                                         horizontalAlignment: HorizontalAlignment.Center
                                         verticalAlignment: VerticalAlignment.Center
@@ -3661,6 +3710,7 @@ Page {
                     }
 
                     property bool isDarkMode: chatPage.isDark
+                    property variant primaryColorObj: Color.create(chatPage.primaryColor)
                     property bool isRoomReadOnly: chatPage.readOnly
 
                     onTriggered: {

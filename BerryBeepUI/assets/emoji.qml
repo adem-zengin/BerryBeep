@@ -8,6 +8,10 @@ Page {
     property variant nPane
     property string reactionKey: ""
     property bool isDark: app.darkMode
+    property string primaryColor: "#0092CC"
+    property string bubbleColor: "#d8fdd2"
+    property variant primaryColorObj: Color.create(primaryColor)
+    property variant bubbleColorObj: Color.create(bubbleColor)
     property string activeCategory: "Recent"
     actionBarVisibility: ChromeVisibility.Hidden
 
@@ -59,6 +63,7 @@ Page {
             horizontalAlignment: HorizontalAlignment.Fill
             verticalAlignment: VerticalAlignment.Fill
             property bool isDarkMode: emojiPage.isDark
+            property variant selectedBgColor: emojiPage.bubbleColorObj
 
             layout: GridListLayout {
                 columnCount: 7
@@ -80,7 +85,7 @@ Page {
                         verticalAlignment: VerticalAlignment.Fill
 
                         background: ListItem.selected || ListItem.active
-                                    ? (emojiCellRoot.ListItem.view.isDarkMode ? Color.create("#1b4d3e") : Color.create("#d8fdd2"))
+                                    ? emojiCellRoot.ListItem.view.selectedBgColor
                                     : Color.Transparent
 
                         Label {
@@ -122,7 +127,7 @@ Page {
                     imageSource: "asset:///images/recent.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Recent" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Recent" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Recent"); }
                 }
@@ -137,7 +142,7 @@ Page {
                     imageSource: "asset:///images/smile.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Smileys & People" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Smileys & People" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Smileys & People"); }
                 }
@@ -152,7 +157,7 @@ Page {
                     imageSource: "asset:///images/nature.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Animals & Nature" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Animals & Nature" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Animals & Nature"); }
                 }
@@ -167,7 +172,7 @@ Page {
                     imageSource: "asset:///images/food.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Food & Drink" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Food & Drink" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Food & Drink"); }
                 }
@@ -182,7 +187,7 @@ Page {
                     imageSource: "asset:///images/activity.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Activity" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Activity" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Activity"); }
                 }
@@ -197,7 +202,7 @@ Page {
                     imageSource: "asset:///images/travel.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Travel & Places" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Travel & Places" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Travel & Places"); }
                 }
@@ -212,7 +217,7 @@ Page {
                     imageSource: "asset:///images/objects.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Objects" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Objects" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Objects"); }
                 }
@@ -227,7 +232,7 @@ Page {
                     imageSource: "asset:///images/symbols.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Symbols" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Symbols" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Symbols"); }
                 }
@@ -242,7 +247,7 @@ Page {
                     imageSource: "asset:///images/flag.png"
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    filterColor: emojiPage.activeCategory === "Flags" ? Color.create("#0092CC") : (emojiPage.isDark ? undefined : Color.create("#282828"))
+                    filterColor: emojiPage.activeCategory === "Flags" ? emojiPage.primaryColorObj : (emojiPage.isDark ? undefined : Color.create("#282828"))
                     scalingMethod: ScalingMethod.AspectFit
                     onTouch: { if (event.touchType == TouchType.Up) emojiPage.loadCategory("Flags"); }
                 }

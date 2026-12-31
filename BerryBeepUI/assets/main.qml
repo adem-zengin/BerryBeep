@@ -188,7 +188,7 @@ TabbedPane {
         app.checkForUpdates();
         
         if (!dat.initRun) {
-            var s = loginPageDefinition.createObject();
+            var s = setupWizardDefinition.createObject();
             setupSheet.setContent(s);
             setupSheet.open();
         } else {
@@ -639,6 +639,10 @@ TabbedPane {
         ComponentDefinition {
             id: loginPageDefinition
             source: "login.qml"
+        },
+        ComponentDefinition {
+            id: setupWizardDefinition
+            source: "setupWizard.qml"
         },
         ComponentDefinition {
             id: settingsPage

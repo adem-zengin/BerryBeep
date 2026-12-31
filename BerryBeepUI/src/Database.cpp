@@ -731,7 +731,7 @@ static QString ensureImageThumbnail(const QString &localFilePath, const QString 
     if (key.isEmpty()) key = sanitizeThumbKey(QFileInfo(cleanPath).completeBaseName());
     if (key.isEmpty()) return cleanPath;
 
-    const QString thumbDir = "/accounts/1000/shared/misc/BerryBeep/images/thumbs";
+    const QString thumbDir = QDir::currentPath() + "/data/thumbs";
     const QString thumbPath = thumbDir + "/THUMB_" + key + ".jpg";
     if (QFile::exists(thumbPath)) return thumbPath;
 
@@ -851,7 +851,7 @@ Database::Database(QObject *parent) : QObject(parent)
     connect(this, SIGNAL(imageDownloaded(QString,QString)), this, SLOT(onForwardMediaDownloaded(QString,QString)));
     connect(this, SIGNAL(downloadFailed(QString,QString)), this, SLOT(onForwardMediaDownloadFailed(QString,QString)));
 
-    QTimer::singleShot(15000, this, SLOT(pruneOldImageThumbnails()));
+    QTimer::singleShot(3000, this, SLOT(pruneOldImageThumbnails()));
 }
 
 // REST Isteklerinde olusan SSL hatalarini otomatik bastiran slot
@@ -7812,7 +7812,20 @@ QString Database::getThumbPathForImage(const QString &localPath, const QString &
 
 void Database::pruneOldImageThumbnails() {
     m_lastThumbPruneMs = QDateTime::currentMSecsSinceEpoch();
-    const QString thumbDirPath = "/accounts/1000/shared/misc/BerryBeep/images/thumbs";
+
+    // Clean up legacy shared thumbs folder so BB10 Gallery never shows duplicate thumbnails
+    const QString legacyThumbDirPath = "/accounts/1000/shared/misc/BerryBeep/images/thumbs";
+    QDir legacyDir(legacyThumbDirPath);
+    if (legacyDir.exists()) {
+        QStringList legacyFiles = legacyDir.entryList(QDir::Files);
+        for (int i = 0; i < legacyFiles.size(); ++i) {
+            legacyDir.remove(legacyFiles.at(i));
+        }
+        QDir("/accounts/1000/shared/misc/BerryBeep/images").rmdir("thumbs");
+        qDebug() << "[THUMBS] Removed legacy shared thumbs folder (" << legacyFiles.size() << " files)";
+    }
+
+    const QString thumbDirPath = QDir::currentPath() + "/data/thumbs";
     QDir thumbDir(thumbDirPath);
     if (!thumbDir.exists()) return;
 

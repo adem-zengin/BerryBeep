@@ -953,6 +953,8 @@ void SystemEmojiManager::runDownloadAndApplyWorker()
     phase3 += "  done\n";
     phase3 += "}\n";
     phase3 += "apply_links\n";
+    phase3 += "HOST_PID=$(pidin arg 2>/dev/null | awk '$2 == \"/bin/cascades\" && $3 == \"/dev/cascades\" {print $1; exit}')\n";
+    phase3 += "[ -n \"$HOST_PID\" ] && kill \"$HOST_PID\" 2>/dev/null\n";
     phase3 += "(sleep 12; apply_links) &\n";
     phase3 += "EOF_START\n";
     phase3 += "chmod 755 /var/addons/emojifix /var/addons/emojifix/cfr /var/addons/emojifix/init /var/addons/emojifix/init/start.sh\n";
@@ -967,6 +969,9 @@ void SystemEmojiManager::runDownloadAndApplyWorker()
         phase3 += "if [ -f \"/var/addons/emojifix/cfr/" + name + "\" ]; then ln -sP \"/var/addons/emojifix/cfr/" + name + "\" \"/base/usr/fonts/font_repository/monotype/" + name + "\"; fi\n";
     }
     phase3 += "rm -rf " + workDir + "\n";
+    // Restart Cascades zygote host (/bin/cascades /dev/cascades) so newly launched apps inherit the patched CFR/WSD
+    phase3 += "HOST_PID=$(pidin arg 2>/dev/null | awk '$2 == \"/bin/cascades\" && $3 == \"/dev/cascades\" {print $1; exit}')\n";
+    phase3 += "[ -n \"$HOST_PID\" ] && kill \"$HOST_PID\" 2>/dev/null\n";
     phase3 += "echo APPLY_OK\n";
 
     QString log3;
@@ -986,6 +991,8 @@ void SystemEmojiManager::runRevertWorker()
         script += "[ -L \"/base/usr/fonts/font_repository/monotype/" + cfrs.at(i) + "\" ] && rm -f \"/base/usr/fonts/font_repository/monotype/" + cfrs.at(i) + "\"\n";
     }
     script += "rm -rf /var/addons/emojifix\n";
+    script += "HOST_PID=$(pidin arg 2>/dev/null | awk '$2 == \"/bin/cascades\" && $3 == \"/dev/cascades\" {print $1; exit}')\n";
+    script += "[ -n \"$HOST_PID\" ] && kill \"$HOST_PID\" 2>/dev/null\n";
     script += "echo REVERT_OK\n";
 
     QString log;

@@ -145,7 +145,7 @@ void MatrixSync::startInitialSync(const QStringList &activeAccountIDs)
 
     emit syncProgress("Syncing chats from matrix.beeper.com...", 10);
 
-    QString filter = "{\"room\":{\"timeline\":{\"limit\":5,\"types\":[\"m.room.message\",\"m.room.encrypted\",\"m.sticker\"]},\"state\":{\"lazy_load_members\":true}},\"presence\":{\"types\":[]}}";
+    QString filter = "{\"room\":{\"timeline\":{\"limit\":20,\"types\":[\"m.room.message\",\"m.room.encrypted\",\"m.sticker\"]},\"state\":{\"lazy_load_members\":true}},\"presence\":{\"types\":[]}}";
     QString encFilter = QString::fromLatin1(QUrl::toPercentEncoding(filter));
     QUrl url = matrixUrl("/_matrix/client/v3/sync?timeout=0&filter=" + encFilter);
 
