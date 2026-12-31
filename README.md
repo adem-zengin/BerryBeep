@@ -9,16 +9,28 @@
 
 <table>
   <tr>
-    <td align="center"><img width="1440" height="1440" alt="1" src="https://github.com/user-attachments/assets/210bae83-729a-4184-ac40-5a8b9ab3a396" /></td>
-    <td align="center"><img width="1440" height="1440" alt="12" src="https://github.com/user-attachments/assets/6a746865-51b2-4713-805a-f66390c13db6" /></td>
-    <td align="center"><img width="1440" height="1440" alt="11" src="https://github.com/user-attachments/assets/b8fc29bc-b13a-43f4-b83f-2556022cfcd5" /></td>
-    <td align="center"><img width="1440" height="1440" alt="9" src="https://github.com/user-attachments/assets/126fe9a5-0d18-4a56-8e98-7adb120fe808" /></td>
+    <td align="center"><img src="screenshots/ss1.png" alt="Screenshot 1" width="220" /></td>
+    <td align="center"><img src="screenshots/ss2.png" alt="Screenshot 2" width="220" /></td>
+    <td align="center"><img src="screenshots/ss3.png" alt="Screenshot 3" width="220" /></td>
+    <td align="center"><img src="screenshots/ss4.png" alt="Screenshot 4" width="220" /></td>
   </tr>
   <tr>
-    <td align="center"><img width="1440" height="1440" alt="7" src="https://github.com/user-attachments/assets/84fcc89a-2ecc-4b8a-bb02-9f17644741b2" /></td>
-    <td align="center"><img width="1440" height="1440" alt="4" src="https://github.com/user-attachments/assets/d404cf63-a54d-4f70-8194-830024b9f36b" /></td>
-    <td align="center"><img width="1440" height="1440" alt="3" src="https://github.com/user-attachments/assets/7ad9fbc0-45ce-4cf8-8934-94f91a0c1a65" /></td>
-    <td align="center"><img width="1440" height="1440" alt="1" src="https://github.com/user-attachments/assets/ff154366-e9ba-46a3-bdbb-a9b796bd439c" /></td>
+    <td align="center"><img src="screenshots/ss5.png" alt="Screenshot 5" width="220" /></td>
+    <td align="center"><img src="screenshots/ss6.png" alt="Screenshot 6" width="220" /></td>
+    <td align="center"><img src="screenshots/ss7.png" alt="Screenshot 7" width="220" /></td>
+    <td align="center"><img src="screenshots/ss8.png" alt="Screenshot 8" width="220" /></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/ss9.png" alt="Screenshot 9" width="220" /></td>
+    <td align="center"><img src="screenshots/ss10.png" alt="Screenshot 10" width="220" /></td>
+    <td align="center"><img src="screenshots/ss11.png" alt="Screenshot 11" width="220" /></td>
+    <td align="center"><img src="screenshots/ss12.png" alt="Screenshot 12" width="220" /></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/ss13.png" alt="Screenshot 13" width="220" /></td>
+    <td align="center"><img src="screenshots/ss14.png" alt="Screenshot 14" width="220" /></td>
+    <td align="center"><img src="screenshots/ss15.png" alt="Screenshot 15" width="220" /></td>
+    <td align="center"></td>
   </tr>
 </table>
 
