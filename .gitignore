@@ -1,0 +1,76 @@
+# BlackBerry / Eclipse / Qt build outputs & temporary files
+arm/
+arm-p/
+x86/
+device-Debug/
+device-Release/
+simulator-Debug/
+simulator-Release/
+
+# Packaged BB10 binaries & debug tokens
+*.bar
+
+# Runtime & device logs (may contain sensitive data)
+*.log
+
+# Local notes / spec markdown files (keep README.md)
+/*.md
+!/README.md
+
+# Auto-generated build & asset index files
+*.o
+*.obj
+*.pri
+*.gch
+*.pch
+*.qm
+*.pro.user*
+.qmake.stash
+.assets.index
+
+# Eclipse / Momentics & OS files
+.settings/
+.metadata/
+.DS_Store
+Thumbs.db
+
+# CMake / third_party intermediate build files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+third_party/opus_bb10/obj/
+
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Fortran module files
+*.mod
+*.smod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Keep prebuilt BB10 ARMv7 static libraries required by BerryBeepUI.pro
+!third_party/olm-3.2.16/build_bb10/libolm.a
+!third_party/mbedtls-2.28.9/build_bb10/libmbedtls.a
+!third_party/mbedtls-2.28.9/build_bb10/libmbedx509.a
+!third_party/mbedtls-2.28.9/build_bb10/libmbedcrypto.a
+!third_party/libwebp-1.4.0/build_bb10/libwebpdec.a
+!third_party/opus_bb10/libopusall.a
+
+# Executables
+*.exe
+*.out
+*.app

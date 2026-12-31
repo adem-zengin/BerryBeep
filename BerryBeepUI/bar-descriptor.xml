@@ -1,0 +1,251 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!--
+
+   Copyright (c) 2013-2015 BlackBerry Limited.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+-->
+<qnx xmlns="http://www.qnx.com/schemas/application/1.0">
+
+    <!-- BlackBerry 10 application descriptor file. Specifies parameters for
+        identifying, installing, and launching native applications on BlackBerry
+        10. -->
+
+    <!-- A universally unique application identifier. Must be unique across
+        all BlackBerry 10 applications. Using a reverse DNS-style name as the id
+        is recommended. (Eg. com.example.ExampleApplication.) Required. -->
+    <id>com.AdemZengin.BerryBeep</id>
+
+    <!-- The name that is displayed in the BlackBerry 10 application installer.
+        May have multiple values for each language. See samples or xsd schema file.
+        Optional. -->
+    <name>Berry Beep</name>
+
+    <!-- A string value of the format <0-999>.<0-999>.<0-999> that represents
+        application version which can be used to check for application upgrade. Values
+        can also be 1-part or 2-part. It is not necessary to have a 3-part value.
+        An updated version of application must have a versionNumber value higher
+        than the previous version. Required. -->
+    <versionNumber>1.0.0</versionNumber>
+    <platformVersion>10.2.0</platformVersion>
+
+    <!-- Fourth digit segment of the package version. First three segments are
+        taken from the <versionNumber> element. Must be an integer from 0 to 2^16-1 -->
+    <buildId>0</buildId>
+
+    <!-- A string value (such as "v1", "2.5", or "Alpha 1") that represents
+        the version of the application, as it should be shown to users. Optional. -->
+    <!-- <versionLabel></versionLabel> -->
+
+    <!-- Description, displayed in the BlackBerry 10 application installer.
+        May have multiple values for each language. See samples or xsd schema file.
+        Optional. -->
+    <description>The BerryBeepUI application</description>
+
+    <!-- Copyright information. Optional. -->
+    <!-- <copyright></copyright> -->
+
+    <!-- Name of author which is used for signing. Must match the developer
+        name of your development certificate. -->
+    <author>Adem Zengin</author>
+    <configuration name="Device-Debug">
+        <platformArchitecture>armle-v7</platformArchitecture>
+        <entryPointType>Qnx/Elf</entryPointType>
+
+        <asset entryPointId="BerryBeepUI" path="arm/o.le-v7-g/BerryBeepUI"
+            entry="true" type="Qnx/Elf">BerryBeepUI</asset>
+        <asset entryPointId="BerryBeepUIService"
+            path="../BerryBeepUIService/arm/BerryBeepUIService"
+            type="Qnx/Elf">BerryBeepUIService</asset>
+    </configuration>
+
+    <configuration name="Device-Release">
+        <platformArchitecture>armle-v7</platformArchitecture>
+        <entryPointType>Qnx/Cascades</entryPointType>
+
+        <asset entryPointId="BerryBeepUI" path="arm/o.le-v7/BerryBeepUI.so"
+            entry="true" type="Qnx/Cascades">BerryBeepUI.so</asset>
+        <asset entryPointId="BerryBeepUIService"
+            path="../BerryBeepUIService/arm/BerryBeepUIService"
+            type="Qnx/Elf">BerryBeepUIService</asset>
+    </configuration>
+
+    <configuration name="Device-Profile">
+        <platformArchitecture>armle-v7</platformArchitecture>
+        <entryPointType>Qnx/Elf</entryPointType>
+
+        <asset entryPointId="BerryBeepUI" path="arm-p/o.le-v7-g/BerryBeepUI"
+            entry="true" type="Qnx/Elf">BerryBeepUI</asset>
+        <asset entryPointId="BerryBeepUIService"
+            path="../BerryBeepUIService/arm/BerryBeepUIService"
+            type="Qnx/Elf">BerryBeepUIService</asset>
+    </configuration>
+
+    <configuration name="Simulator-Debug">
+        <platformArchitecture>x86</platformArchitecture>
+        <entryPointType>Qnx/Elf</entryPointType>
+
+        <asset entryPointId="BerryBeepUI" path="x86/o-g/BerryBeepUI"
+            entry="true" type="Qnx/Elf">BerryBeepUI</asset>
+        <asset entryPointId="BerryBeepUIService"
+            path="../BerryBeepUIService/x86/BerryBeepUIService"
+            type="Qnx/Elf">BerryBeepUIService</asset>
+    </configuration>
+
+    <entryPoint id="BerryBeepUI">
+        <name>Berry Beep</name>
+    </entryPoint>
+
+    <entryPoint id="BerryBeepUIService">
+        <name>BerryBeepUI Service</name>
+        <entryPointType>Qnx/Elf</entryPointType>
+        <!-- Request permission to run a backend headless process. -->
+        <permission system="true">_sys_run_headless</permission>
+        <permission system="true">_sys_headless_nostop</permission>
+        <permission system="true">_sys_access_pim_unified</permission>
+    </entryPoint>
+
+    <invoke-target id="com.example.BerryBeepUIService">
+        <invoke-target-type>application.headless</invoke-target-type>
+        <invoke-target-name>BerryBeepUI Service</invoke-target-name>
+        <entry-point-id>BerryBeepUIService</entry-point-id>
+        <filter>
+            <action>bb.action.system.STARTED</action>
+            <mime-type>application/vnd.blackberry.system.event.STARTED</mime-type>
+            <property var="uris" value="data://local" />
+        </filter>
+        <filter>
+            <action>com.example.BerryBeepUIService.RESET</action>
+            <mime-type>*</mime-type>
+            <property var="uris" value="headless:" />
+        </filter>
+        <filter>
+            <action>bb.action.MARKREAD</action>
+            <mime-type>hub/vnd.berrybeep.chat</mime-type>
+        </filter>
+        <filter>
+            <action>com.example.BerryBeepUIService.HUB_SYNC_ACCOUNTS</action>
+            <mime-type>*</mime-type>
+        </filter>
+        <filter>
+            <action>com.example.BerryBeepUIService.HUB_MARK_READ</action>
+            <mime-type>*</mime-type>
+        </filter>
+        <filter>
+            <action>com.example.BerryBeepUIService.PING</action>
+            <mime-type>*</mime-type>
+        </filter>
+    </invoke-target>
+
+    <invoke-target id="com.example.BerryBeepUI">
+        <invoke-target-type>application</invoke-target-type>
+        <invoke-target-name>Berry Beep</invoke-target-name>
+
+        <filter>
+	        <action>bb.action.START</action>
+	        <mime-type>x-application/berrybeep-chat</mime-type>
+	        <property var="uris" value="berrybeep://chat" />
+    	</filter>
+        <filter>
+            <action>bb.action.SHARE</action>
+            <mime-type>text/plain</mime-type>
+            <property var="uris" value="data://local,http://,https://" />
+        </filter>
+        <filter>
+            <action>bb.action.SHARE</action>
+            <mime-type>text/plain</mime-type>
+        </filter>
+        <filter>
+            <action>bb.action.SHARE</action>
+            <mime-type>image/*</mime-type>
+            <mime-type>video/*</mime-type>
+            <mime-type>audio/*</mime-type>
+            <mime-type>application/*</mime-type>
+            <mime-type>text/vcard</mime-type>
+            <mime-type>text/x-vcard</mime-type>
+            <property var="uris" value="file://" />
+        </filter>
+        <filter>
+            <action>bb.action.SHARE</action>
+            <mime-type>list/all</mime-type>
+            <property var="uris" value="list://" />
+        </filter>
+        <icon>
+            <image>hub_icons/share_icon.png</image>
+        </icon>
+        <entry-point-id>BerryBeepUI</entry-point-id>
+    </invoke-target>
+
+    <invoke-target id="com.example.BerryBeepUI.card">
+        <invoke-target-type>card.previewer</invoke-target-type>
+        <invoke-target-name>BerryBeep Chat</invoke-target-name>
+        <filter>
+            <action>bb.action.VIEW</action>
+            <action>bb.action.OPEN</action>
+            <mime-type>hub/vnd.berrybeep.chat</mime-type>
+            <property var="uris" value="pim:,data://local" />
+        </filter>
+        <filter>
+            <action>bb.action.VIEW</action>
+            <action>bb.action.OPEN</action>
+            <mime-type>hub/vnd.berrybeep.chat</mime-type>
+        </filter>
+        <icon>
+            <image>icon.png</image>
+        </icon>
+        <entry-point-id>BerryBeepUI</entry-point-id>
+    </invoke-target>
+
+    <!-- Unique author ID assigned by signing authority. Required if using debug
+        tokens. -->
+    <!-- <authorId>ABC1234YjsnUk235h</authorId> -->
+
+    <initialWindow>
+        <autoOrients>true</autoOrients>
+        <systemChrome>none</systemChrome>
+    </initialWindow>
+
+    <!-- The icon for the application, which should be 114x114. -->
+    <icon>
+        <image>icon.png</image>
+    </icon>
+
+    <asset path="icon.png">icon.png</asset>
+    <asset path="assets">assets</asset>
+    <asset path="hub_icons" public="true">hub_icons</asset>
+
+    <!-- Locale support -->
+    <asset path="translations" dest="qm">
+        <include name="*.qm" />
+    </asset>
+
+    <!-- Request permission to post notification. -->
+    <permission>post_notification</permission>
+    <permission>access_pimdomain_messages</permission>
+    <permission>use_camera</permission>
+    <permission>record_audio</permission>
+    <permission>access_pimdomain_contacts</permission>
+    <permission>read_device_identifying_information</permission>
+    <permission>access_internet</permission>
+    <permission>access_location_services</permission>
+    <permission>run_when_backgrounded</permission>
+    <permission system="true">_sys_run_headless</permission>
+    <permission>access_shared</permission>
+    <permission system="true">_sys_headless_nostop</permission>
+    <permission system="true">_sys_access_pim_unified</permission>
+    <permission system="true">run_native</permission>
+    <env var="LD_LIBRARY_PATH" value="app/native/lib:/usr/lib/qt4/lib" />
+    <env var="CASCADES_THEME" value="bright"/>
+
+</qnx>
