@@ -55,8 +55,13 @@ QString HubIntegration::iconFileForAccount(const QString &accountID, const QStri
     if (net.contains("slack")) return "slack.png";
     if (net.contains("line")) return "line.png";
     if (net.contains("tumblr")) return "tumblr.png";
+    if (net.contains("bluesky") || net.contains("bsky")) return "bluesky.png";
+    if (net.contains("imessage")) return "imessage.png";
+    if (net.contains("reddit")) return "reddit.png";
+    if (net.contains("irc") || net.contains("libera")) return "irc.png";
+    if (net.contains("beeper")) return "beeper.png";
     if (net.contains("matrix")) return "matrix.png";
-    return "icon.png";
+    return "beeper.png";
 }
 
 QString HubIntegration::iconFileForItem(const QString &accountID, const QString &networkName, bool isUnread)
@@ -113,8 +118,8 @@ bool HubIntegration::initialize()
     settings.sync();
     QString savedAssetPath = settings.value("hub_uds_asset_path", "").toString();
     QString savedRegVer = settings.value("hub_uds_reg_ver", "").toString();
-    if (status == UDS_REGISTRATION_EXISTS && (savedAssetPath != m_assetPath || savedRegVer != "v2")) {
-        qDebug() << "[HUB] Re-registering UDS client (assetPath:" << savedAssetPath << "->" << m_assetPath << "regVer:" << savedRegVer << "-> v2)";
+    if (status == UDS_REGISTRATION_EXISTS && (savedAssetPath != m_assetPath || savedRegVer != "v3")) {
+        qDebug() << "[HUB] Re-registering UDS client (assetPath:" << savedAssetPath << "->" << m_assetPath << "regVer:" << savedRegVer << "-> v3)";
         uds_unregister_client(m_udsHandle);
         uds_close(&m_udsHandle);
         m_udsHandle = 0;
@@ -136,7 +141,7 @@ bool HubIntegration::initialize()
         status = uds_get_service_status(m_udsHandle);
     }
     settings.setValue("hub_uds_asset_path", m_assetPath);
-    settings.setValue("hub_uds_reg_ver", "v2");
+    settings.setValue("hub_uds_reg_ver", "v3");
     settings.sync();
 
     qDebug() << "[HUB] UDS registered! serviceId:" << serviceId << "status:" << status << "assetPath:" << m_assetPath;

@@ -99,8 +99,8 @@ Page {
         cIncomingBubble = isDark ? Color.create("#282828") : Color.White;
         cIncomingInnerBg = isDark ? Color.create("#202020") : Color.create("#f6f5f3");
         cIncomingLinkBg = isDark ? Color.create("#202020") : Color.create("#f0efed");
-        cPrimaryDark90 = Color.create(darkenColor(primaryColor, 90));
-        cPrimaryDark50 = Color.create(darkenColor(primaryColor, 50));
+        cPrimaryDark90 = isDark ? Color.create(primaryColor) : Color.create(darkenColor(primaryColor, 50));
+        cPrimaryDark50 = isDark ? Color.create(primaryColor) : Color.create(darkenColor(primaryColor, 30));
         cHeaderBg = isDark ? Color.create("#282828") : Color.create("#f5f5f5");
         cHeaderText = isDark ? Color.White : Color.create("#444444");
         senderPalette = isDark ? [

@@ -1024,13 +1024,21 @@ void Database::onWhoamiFetched() {
             else if (bridgeName.contains("telegram", Qt::CaseInsensitive)) displayName = "Telegram";
             else if (bridgeName.contains("instagram", Qt::CaseInsensitive)) displayName = "Instagram";
             else if (bridgeName.contains("signal", Qt::CaseInsensitive)) displayName = "Signal";
-            else if (bridgeName.contains("facebook", Qt::CaseInsensitive) || bridgeName.contains("meta", Qt::CaseInsensitive)) displayName = "Facebook";
+            else if (bridgeName.contains("facebook", Qt::CaseInsensitive) || bridgeName.contains("meta", Qt::CaseInsensitive) || bridgeName.contains("messenger", Qt::CaseInsensitive)) displayName = "Facebook";
             else if (bridgeName.contains("discord", Qt::CaseInsensitive)) displayName = "Discord";
             else if (bridgeName.contains("slack", Qt::CaseInsensitive)) displayName = "Slack";
-            else if (bridgeName.contains("twitter", Qt::CaseInsensitive)) displayName = "Twitter";
+            else if (bridgeName.contains("twitter", Qt::CaseInsensitive) || bridgeName.compare("x", Qt::CaseInsensitive) == 0) displayName = "X";
             else if (bridgeName.contains("linkedin", Qt::CaseInsensitive)) displayName = "LinkedIn";
-            else if (bridgeName.contains("gmessages", Qt::CaseInsensitive)) displayName = "Google Messages";
+            else if (bridgeName.contains("gmessages", Qt::CaseInsensitive) || bridgeName.contains("googlemessages", Qt::CaseInsensitive) || bridgeName.contains("androidsms", Qt::CaseInsensitive)) displayName = "Google Messages";
+            else if (bridgeName.contains("googlechat", Qt::CaseInsensitive) || bridgeName.contains("gchat", Qt::CaseInsensitive)) displayName = "Google Chat";
             else if (bridgeName.contains("imessage", Qt::CaseInsensitive)) displayName = "iMessage";
+            else if (bridgeName.contains("bluesky", Qt::CaseInsensitive) || bridgeName.contains("bsky", Qt::CaseInsensitive)) displayName = "Bluesky";
+            else if (bridgeName.contains("reddit", Qt::CaseInsensitive)) displayName = "Reddit";
+            else if (bridgeName.contains("irc", Qt::CaseInsensitive) || bridgeName.contains("libera", Qt::CaseInsensitive)) displayName = "IRC";
+            else if (bridgeName.contains("line", Qt::CaseInsensitive)) displayName = "LINE";
+            else if (bridgeName.contains("tumblr", Qt::CaseInsensitive)) displayName = "Tumblr";
+            else if (bridgeName.contains("matrix", Qt::CaseInsensitive)) displayName = "Matrix";
+            else if (bridgeName.contains("beeper", Qt::CaseInsensitive)) displayName = "Beeper";
 
             QString loginLabel;
             QVariantMap bridgeObj = it.value().toMap();

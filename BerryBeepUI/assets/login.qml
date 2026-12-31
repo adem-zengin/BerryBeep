@@ -33,6 +33,10 @@ NavigationPane {
         if (s.indexOf("matrix") !== -1) return "asset:///images/matrix.png";
         if (s.indexOf("line") !== -1) return "asset:///images/line.png";
         if (s.indexOf("tumblr") !== -1) return "asset:///images/tumblr.png";
+        if (s.indexOf("bluesky") !== -1 || s.indexOf("bsky") !== -1) return "asset:///images/bluesky.png";
+        if (s.indexOf("imessage") !== -1) return "asset:///images/imessage.png";
+        if (s.indexOf("reddit") !== -1) return "asset:///images/reddit.png";
+        if (s.indexOf("irc") !== -1 || s.indexOf("libera") !== -1) return "asset:///images/irc.png";
         return "asset:///images/beeper.png";
     }
 

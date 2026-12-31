@@ -48,6 +48,10 @@ TabbedPane {
         if (net.indexOf("matrix") !== -1) return "asset:///images/matrix.png";
         if (net.indexOf("line") !== -1) return "asset:///images/line.png";
         if (net.indexOf("tumblr") !== -1) return "asset:///images/tumblr.png";
+        if (net.indexOf("bluesky") !== -1 || net.indexOf("bsky") !== -1) return "asset:///images/bluesky.png";
+        if (net.indexOf("imessage") !== -1) return "asset:///images/imessage.png";
+        if (net.indexOf("reddit") !== -1) return "asset:///images/reddit.png";
+        if (net.indexOf("irc") !== -1 || net.indexOf("libera") !== -1) return "asset:///images/irc.png";
         return "asset:///images/beeper.png";
     }
     

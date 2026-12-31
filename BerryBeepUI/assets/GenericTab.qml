@@ -161,7 +161,7 @@ Tab {
     
     // Platform bazlı varsayılan renkleri döndüren fonksiyon
     function getDefaultColors(accID, isDark) {
-        var net = accID.toLowerCase();
+        var net = accID ? accID.toLowerCase() : "";
         
         if (net.indexOf("whatsapp") !== -1) {
             return { 
@@ -175,136 +175,160 @@ Tab {
             return { 
                 primary: "#24A1DE", 
                 bg: isDark ? "#000000" : "#E4ECEF", 
-                bubble: isDark ? "#14374B" : "#E1FFC7", 
+                bubble: isDark ? "#163D54" : "#D6F2FF", 
                 badge: "#24A1DE" 
             };
         }
         if (net.indexOf("instagram") !== -1) {
             return { 
                 primary: "#E1306C", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#382029" : "#f9d6e2", 
+                bg: isDark ? "#000000" : "#EFE9EC", 
+                bubble: isDark ? "#4A1D31" : "#FAD6E3", 
                 badge: "#E1306C" 
             };
         }
         if (net.indexOf("signal") !== -1) {
             return { 
                 primary: "#3A76F0", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#122649" : "#d8e4fc", 
+                bg: isDark ? "#000000" : "#E8ECF4", 
+                bubble: isDark ? "#1A3263" : "#D4E3FC", 
                 badge: "#3A76F0" 
             };
         }
-        if (net.indexOf("facebook") !== -1) {
+        if (net.indexOf("facebook") !== -1 || net.indexOf("meta") !== -1 || net.indexOf("messenger") !== -1) {
             return { 
                 primary: "#0084FF", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#123356" : "#cce6ff", 
-                badge: "#ADD8E6" 
+                bg: isDark ? "#000000" : "#E8EEF5", 
+                bubble: isDark ? "#153A63" : "#CCE5FF", 
+                badge: "#0084FF" 
             };
         }
-        if (net.indexOf("twitter") !== -1) {
+        if (net.indexOf("twitter") !== -1 || net === "x" || net.indexOf("x_") !== -1) {
             return { 
-                primary: "#000000", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#262626" : "#d9d9d9", 
-                badge: "#000000" 
+                primary: "#546E7A", 
+                bg: isDark ? "#000000" : "#EAECEF", 
+                bubble: isDark ? "#263238" : "#D6E0E5", 
+                badge: "#546E7A" 
             };
         }
         if (net.indexOf("gmessages") !== -1 || net.indexOf("googlemessages") !== -1 || net.indexOf("rcs") !== -1 || net.indexOf("sms") !== -1) {
             return { 
                 primary: "#1A73E8", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#123052" : "#d1e3fa", 
+                bg: isDark ? "#000000" : "#E8EEF5", 
+                bubble: isDark ? "#173761" : "#D1E3FA", 
                 badge: "#1A73E8" 
             };
         }
         if (net.indexOf("googlechat") !== -1 || net.indexOf("gchat") !== -1) {
             return { 
-                primary: "#9cf1f4", 
-                bg: isDark ? "#000000" : "#c1dddf", 
-                bubble: isDark ? "#246B70" : "#9cf1f4", 
-                badge: "#9cf1f4" 
+                primary: "#00897B", 
+                bg: isDark ? "#000000" : "#E6EFEF", 
+                bubble: isDark ? "#12423D" : "#CBECE8", 
+                badge: "#00897B" 
             };
         }
         if (net.indexOf("googlevoice") !== -1 || net.indexOf("gvoice") !== -1) {
             return { 
                 primary: "#009688", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#0B2B28" : "#cceae7", 
+                bg: isDark ? "#000000" : "#E6EFEF", 
+                bubble: isDark ? "#12403C" : "#CCEAE7", 
                 badge: "#009688" 
             };
         }
         if (net.indexOf("linkedin") !== -1) {
             return { 
                 primary: "#0A66C2", 
-                bg: isDark ? "#000000" : "#E9E5DF", 
-                bubble: isDark ? "#0F2844" : "#cee0f3", 
+                bg: isDark ? "#000000" : "#EAE6E0", 
+                bubble: isDark ? "#143457" : "#CEE0F3", 
                 badge: "#0A66C2" 
             };
         }
         if (net.indexOf("discord") !== -1) {
             return { 
                 primary: "#5865F2", 
-                bg: isDark ? "#000000" : "#36393F", 
-                bubble: isDark ? "#171E4B" : "#dee0fc", 
+                bg: isDark ? "#000000" : "#E8EAF4", 
+                bubble: isDark ? "#232859" : "#DCDFFC", 
                 badge: "#5865F2" 
             };
         }
         if (net.indexOf("slack") !== -1) {
             return { 
-                primary: "#4A154B", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#2B112C" : "#dbd0db", 
-                badge: "#4A154B" 
+                primary: "#7C3085", 
+                bg: isDark ? "#000000" : "#EFEAF0", 
+                bubble: isDark ? "#3D1B42" : "#E9D6EC", 
+                badge: "#7C3085" 
             };
         }
-        if (net.indexOf("irc") !== -1) {
+        if (net.indexOf("bluesky") !== -1 || net.indexOf("bsky") !== -1) {
             return { 
-                primary: "#808080", 
-                bg: isDark ? "#000000" : "#000000", 
-                bubble: isDark ? "#262626" : "#d9d9d9", 
-                badge: "#808080" 
+                primary: "#1185FE", 
+                bg: isDark ? "#000000" : "#E8EFF7", 
+                bubble: isDark ? "#14375E" : "#D2E8FF", 
+                badge: "#1185FE" 
+            };
+        }
+        if (net.indexOf("reddit") !== -1) {
+            return { 
+                primary: "#FF4500", 
+                bg: isDark ? "#000000" : "#F2EAE6", 
+                bubble: isDark ? "#4D2014" : "#FFE0D4", 
+                badge: "#FF4500" 
+            };
+        }
+        if (net.indexOf("irc") !== -1 || net.indexOf("libera") !== -1) {
+            return { 
+                primary: "#5E35B1", 
+                bg: isDark ? "#000000" : "#ECE9F3", 
+                bubble: isDark ? "#2E1C54" : "#E2D9F5", 
+                badge: "#5E35B1" 
             };
         }
         if (net.indexOf("matrix") !== -1) {
             return { 
                 primary: "#0DBD8B", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#0D382B" : "#cff2e8", 
+                bg: isDark ? "#000000" : "#E6F0EC", 
+                bubble: isDark ? "#114233" : "#CCF2E6", 
                 badge: "#0DBD8B" 
             };
         }
         if (net.indexOf("imessage") !== -1) {
             return { 
                 primary: "#34C759", 
-                bg: isDark ? "#000000" : "#CCCCCC", 
-                bubble: isDark ? "#123B22" : "#d6f4de", 
+                bg: isDark ? "#000000" : "#E8F0EA", 
+                bubble: isDark ? "#154726" : "#D4F4DC", 
                 badge: "#34C759" 
             };
         }
         if (net.indexOf("line") !== -1) {
             return { 
                 primary: "#06C755", 
-                bg: isDark ? "#000000" : "#8BACD9", 
-                bubble: isDark ? "#0D3B23" : "#cdf4dd", 
+                bg: isDark ? "#000000" : "#E5EDF5", 
+                bubble: isDark ? "#114526" : "#CCF4DC", 
                 badge: "#06C755" 
             };
         }
         if (net.indexOf("tumblr") !== -1) {
             return { 
-                primary: "#36465D", 
-                bg: isDark ? "#000000" : "#001935", 
-                bubble: isDark ? "#1B232E" : "#d7dadf", 
-                badge: "#36465D" 
+                primary: "#4A76A8", 
+                bg: isDark ? "#000000" : "#E6ECF2", 
+                bubble: isDark ? "#1D324A" : "#D3E2F2", 
+                badge: "#4A76A8" 
+            };
+        }
+        if (net.indexOf("beeper") !== -1) {
+            return { 
+                primary: "#6B5CE7", 
+                bg: isDark ? "#000000" : "#ECEAF5", 
+                bubble: isDark ? "#2A2359" : "#E0DBFC", 
+                badge: "#6B5CE7" 
             };
         }
         
         return { 
-            primary: "#444444", 
-            bg: isDark ? "#000000" : "#FF0000", 
-            bubble: isDark ? "#2E2E2E" : "#E0E0E0", 
-            badge: "#FF0000" 
+            primary: "#546E7A", 
+            bg: isDark ? "#000000" : "#EAECEF", 
+            bubble: isDark ? "#263238" : "#D8E2E8", 
+            badge: "#546E7A" 
         };
     }
     
