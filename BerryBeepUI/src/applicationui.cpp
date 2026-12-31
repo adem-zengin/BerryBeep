@@ -888,7 +888,7 @@ void ApplicationUI::onSelfUpdateDownloadReady(QString tempBarPath) {
     QString outLog = QString::fromUtf8(proc.readAll());
     bool ok = (proc.exitStatus() == QProcess::NormalExit && outLog.contains("INSTALL_TRIGGERED"));
     if (ok) {
-        onSelfUpdateWorkerFinished(true, "Installing update... App will close and relaunch shortly.");
+        onSelfUpdateWorkerFinished(true, "Installing update... App will close shortly. Please reopen BerryBeep once finished.");
     } else {
         onSelfUpdateWorkerFinished(false, "Install trigger failed: " + outLog.left(160));
     }
@@ -1073,8 +1073,7 @@ void ApplicationUI::onAppInvisible()
 void ApplicationUI::onCoverRotateTimeout()
 {
     int count = m_activeFrameData.value("chats").toList().size();
-    int totalUnread = m_activeFrameData.value("totalUnread", 0).toInt();
-    if (!m_isThumbnail || m_activeFramePrivacy || totalUnread <= 0 || count <= 1) {
+    if (!m_isThumbnail || m_activeFramePrivacy || count <= 1) {
         m_coverRotateTimer->stop();
         return;
     }
@@ -1087,10 +1086,9 @@ void ApplicationUI::updateCoverRotationTimer()
     if (!m_coverRotateTimer) return;
     bool loggedIn = m_activeFrameData.value("loggedIn", false).toBool();
     bool cryptoUnlocked = m_activeFrameData.value("cryptoUnlocked", true).toBool();
-    int totalUnread = m_activeFrameData.value("totalUnread", 0).toInt();
     int count = m_activeFrameData.value("chats").toList().size();
 
-    bool shouldRotate = m_isThumbnail && !m_activeFramePrivacy && loggedIn && cryptoUnlocked && totalUnread > 0 && count > 1;
+    bool shouldRotate = m_isThumbnail && !m_activeFramePrivacy && loggedIn && cryptoUnlocked && count > 1;
     if (shouldRotate) {
         if (!m_coverRotateTimer->isActive()) {
             m_coverRotateTimer->start(3000);

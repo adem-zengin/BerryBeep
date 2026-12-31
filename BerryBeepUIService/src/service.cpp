@@ -832,11 +832,23 @@ void Service::createMessageNotification(const QString& accountID, const QString&
 
     if(isChatMuted) return;
 
-    // Determine media type for text
+    // Determine media type for text (same preview rules as chat list / BerryBridge)
     QString displayBody = convertToPlainText(text);
-    if (displayBody.isEmpty() && msgType != "TEXT") {
-        displayBody = QString("[%1 attached]").arg(msgType);
+    QString upperType = msgType.toUpper();
+    if (upperType == "IMAGE" && !displayBody.startsWith(QString::fromUtf8("📷"))) {
+        displayBody = QString::fromUtf8("📷 Photo ") + displayBody;
+    } else if ((upperType == "VIDEO" || upperType == "VIDEO_MESSAGE") && !displayBody.startsWith(QString::fromUtf8("🎥"))) {
+        displayBody = QString::fromUtf8("🎥 Video ") + displayBody;
+    } else if ((upperType.contains("AUDIO") || upperType.contains("VOICE")) && !displayBody.startsWith(QString::fromUtf8("🔉"))) {
+        displayBody = QString::fromUtf8("🔉 Audio ") + displayBody;
+    } else if (upperType == "FILE" && !displayBody.startsWith(QString::fromUtf8("📄"))) {
+        displayBody = QString::fromUtf8("📄 File ") + displayBody;
+    } else if (upperType == "LOCATION" && !displayBody.startsWith(QString::fromUtf8("📍"))) {
+        displayBody = QString::fromUtf8("📍 Location ") + displayBody;
+    } else if (upperType == "STICKER" && !displayBody.startsWith(QString::fromUtf8("🌞"))) {
+        displayBody = QString::fromUtf8("🌞 Sticker ") + displayBody;
     }
+    displayBody = displayBody.trimmed();
 
     // Native BlackBerry Hub UDS integration (dedicated Hub account per tab)
     if (m_hub && (m_hub->isInitialized() || m_hub->initialize())) {

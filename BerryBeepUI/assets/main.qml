@@ -371,6 +371,9 @@ TabbedPane {
         }
         
         syncActiveFrame();
+        if (dat && typeof dat.processAutoDownloadsForRecentMessages === "function") {
+            dat.processAutoDownloadsForRecentMessages();
+        }
     }
     
     // BlackBerry 10 Qt 4.8 / ES5 Uyumlu Plain Text Formatlayıcı
@@ -513,6 +516,9 @@ TabbedPane {
         }
         
         syncActiveFrame();
+        if (dat && typeof dat.processAutoDownloadsForRecentMessages === "function") {
+            dat.processAutoDownloadsForRecentMessages();
+        }
     }
 
     function syncActiveFrame() {
@@ -522,7 +528,7 @@ TabbedPane {
 
         var accountsSummary = [];
         var unreadChats = [];
-        var recentChats = [];
+        var latestPerNetwork = [];
         var totalUnread = 0;
 
         var tabCount = tabbedPane.count();
@@ -535,6 +541,7 @@ TabbedPane {
             var tabIcon = tab.imgSource ? tab.imgSource : getTabIcon(tab.accountID);
             var tabColor = tab.primaryColor ? tab.primaryColor : "#21BD5C";
             var tabNet = tab.tabTitle ? tab.tabTitle : "";
+            var bestRecentForTab = null;
 
             if (model) {
                 var mSize = model.size();
@@ -546,12 +553,15 @@ TabbedPane {
                     if (isNaN(u) || u < 0) u = 0;
                     accUnread += u;
 
-                    if (u > 0 || j < 5) {
+                    var itemTs = item.timestamp ? item.timestamp : "";
+                    var isBetterRecent = (!bestRecentForTab || (itemTs && (!bestRecentForTab.timestamp || itemTs > bestRecentForTab.timestamp)));
+
+                    if (u > 0 || isBetterRecent) {
                         var entry = {
                             "title": item.displayUpper ? item.displayUpper : "",
                             "preview": item.displayLower ? item.displayLower : "",
                             "time": item.lastMessageTime ? item.lastMessageTime : "",
-                            "timestamp": item.timestamp ? item.timestamp : "",
+                            "timestamp": itemTs,
                             "unreadCount": u,
                             "network": tabNet,
                             "icon": tabIcon,
@@ -562,11 +572,15 @@ TabbedPane {
                         if (u > 0) {
                             unreadChats.push(entry);
                         }
-                        if (j < 5) {
-                            recentChats.push(entry);
+                        if (isBetterRecent) {
+                            bestRecentForTab = entry;
                         }
                     }
                 }
+            }
+
+            if (bestRecentForTab) {
+                latestPerNetwork.push(bestRecentForTab);
             }
 
             totalUnread += accUnread;
@@ -596,9 +610,9 @@ TabbedPane {
         if (totalUnread > 0 && unreadChats.length > 0) {
             unreadChats.sort(sortByTimestampDesc);
             selectedChats = unreadChats.slice(0, 10);
-        } else if (recentChats.length > 0) {
-            recentChats.sort(sortByTimestampDesc);
-            selectedChats = recentChats.slice(0, 1);
+        } else if (latestPerNetwork.length > 0) {
+            latestPerNetwork.sort(sortByTimestampDesc);
+            selectedChats = latestPerNetwork;
         }
 
         var accent = "#21BD5C";

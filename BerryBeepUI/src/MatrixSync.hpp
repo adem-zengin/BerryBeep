@@ -104,10 +104,23 @@ private:
     QMap<QString, QString> m_roomEndTokens;
     QMap<QString, QString> m_pendingSendTexts;
     QMap<QString, QVariantMap> m_pendingSendMeta;
+    struct GapBackfillJob {
+        QString roomId;
+        QString accountId;
+        QString fromToken;
+        qint64 stopAtTsMs;
+        int pagesRemaining;
+    };
+
     QList<QPair<QString, QString> > m_previewBackfillQueue;
     int m_previewBackfillInFlight;
     int m_previewBackfillDoneSinceRefresh;
     void pumpPreviewBackfill();
+
+    QList<GapBackfillJob> m_gapBackfillQueue;
+    QSet<QString> m_gapBackfillActiveRooms;
+    int m_gapBackfillInFlight;
+    void pumpGapBackfill();
 };
 
 #endif // MATRIXSYNC_HPP

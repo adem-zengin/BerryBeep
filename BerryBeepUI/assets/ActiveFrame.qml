@@ -23,7 +23,7 @@ Container {
     property variant chatsList: frameData.chats ? frameData.chats : []
 
     property variant currentChat: getCurrentChat(chatsList, currentIndex)
-    property bool isRotating: totalUnread > 0 && chatsList && chatsList.length > 1
+    property bool isRotating: chatsList && chatsList.length > 1
     property string pagerText: isRotating ? ((safeIndex(chatsList, currentIndex) + 1) + " / " + chatsList.length) : ""
 
     property variant bgColor: isDark ? Color.create("#141517") : Color.create("#F6F7F9")
@@ -240,6 +240,7 @@ Container {
                                     preferredWidth: ui.du(2.0)
                                     preferredHeight: ui.du(2.0)
                                     scalingMethod: ScalingMethod.AspectFit
+                                    filterColor: activeAccent
                                 }
                             }
                         }
@@ -322,6 +323,7 @@ Container {
                                 preferredHeight: ui.du(2.4)
                                 scalingMethod: ScalingMethod.AspectFit
                                 verticalAlignment: VerticalAlignment.Center
+                                filterColor: getAccount(0) ? safeColor(getAccount(0).primaryColor, isDark ? "#FFFFFF" : "#22252A") : textPrimary
                             }
                             Label {
                                 text: getAccount(0) ? ("" + getAccount(0).unreadCount) : "0"
@@ -342,6 +344,7 @@ Container {
                                 preferredHeight: ui.du(2.4)
                                 scalingMethod: ScalingMethod.AspectFit
                                 verticalAlignment: VerticalAlignment.Center
+                                filterColor: getAccount(1) ? safeColor(getAccount(1).primaryColor, isDark ? "#FFFFFF" : "#22252A") : textPrimary
                             }
                             Label {
                                 text: getAccount(1) ? ("" + getAccount(1).unreadCount) : "0"
@@ -405,6 +408,7 @@ Container {
                             preferredWidth: ui.du(2.2)
                             preferredHeight: ui.du(2.2)
                             scalingMethod: ScalingMethod.AspectFit
+                            filterColor: activeAccent
                         }
                     }
                 }
@@ -483,6 +487,7 @@ Container {
                         scalingMethod: ScalingMethod.AspectFit
                         horizontalAlignment: HorizontalAlignment.Center
                         bottomMargin: ui.du(1.0)
+                        filterColor: textPrimary
                     }
                     Label {
                         text: !loggedIn ? "Sign in required" : "Messages locked"
@@ -522,6 +527,7 @@ Container {
                         scalingMethod: ScalingMethod.AspectFit
                         verticalAlignment: VerticalAlignment.Center
                         rightMargin: ui.du(1.2)
+                        filterColor: getAccount(0) ? safeColor(getAccount(0).primaryColor, isDark ? "#FFFFFF" : "#22252A") : textPrimary
                     }
                     Label {
                         text: getAccount(0) ? getAccount(0).network : ""
@@ -552,6 +558,7 @@ Container {
                         scalingMethod: ScalingMethod.AspectFit
                         verticalAlignment: VerticalAlignment.Center
                         rightMargin: ui.du(1.2)
+                        filterColor: getAccount(1) ? safeColor(getAccount(1).primaryColor, isDark ? "#FFFFFF" : "#22252A") : textPrimary
                     }
                     Label {
                         text: getAccount(1) ? getAccount(1).network : ""
@@ -582,6 +589,7 @@ Container {
                         scalingMethod: ScalingMethod.AspectFit
                         verticalAlignment: VerticalAlignment.Center
                         rightMargin: ui.du(1.2)
+                        filterColor: getAccount(2) ? safeColor(getAccount(2).primaryColor, isDark ? "#FFFFFF" : "#22252A") : textPrimary
                     }
                     Label {
                         text: getAccount(2) ? getAccount(2).network : ""
@@ -611,6 +619,7 @@ Container {
                         scalingMethod: ScalingMethod.AspectFit
                         verticalAlignment: VerticalAlignment.Center
                         rightMargin: ui.du(1.2)
+                        filterColor: getAccount(3) ? safeColor(getAccount(3).primaryColor, isDark ? "#FFFFFF" : "#22252A") : textPrimary
                     }
                     Label {
                         text: getAccount(3) ? getAccount(3).network : ""
@@ -723,6 +732,7 @@ Container {
                                     preferredWidth: ui.du(2.5)
                                     preferredHeight: ui.du(2.5)
                                     scalingMethod: ScalingMethod.AspectFit
+                                    filterColor: activeAccent
                                 }
                             }
                         }

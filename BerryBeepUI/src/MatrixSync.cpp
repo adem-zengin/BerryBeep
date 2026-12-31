@@ -17,6 +17,7 @@ MatrixSync::MatrixSync(ModernHttpClient *httpClient, MatrixCrypto *crypto, QObje
     , m_syncInFlight(false)
     , m_previewBackfillInFlight(0)
     , m_previewBackfillDoneSinceRefresh(0)
+    , m_gapBackfillInFlight(0)
 {
     if (m_crypto) {
         connect(m_crypto, SIGNAL(encryptedEventReady(QString,QString,QVariantMap)),
@@ -139,6 +140,8 @@ void MatrixSync::startInitialSync(const QStringList &activeAccountIDs)
     m_fetchedRooms.clear();
     m_previewBackfillQueue.clear();
     m_previewBackfillDoneSinceRefresh = 0;
+    m_gapBackfillQueue.clear();
+    m_gapBackfillActiveRooms.clear();
 
     emit syncProgress("Syncing chats from matrix.beeper.com...", 10);
 
@@ -378,6 +381,9 @@ void MatrixSync::onRoomMessagesReplyFinished()
     QString accountId = reply->property("accountId").toString();
     bool isOlder = reply->property("isOlder").toBool();
     bool isPreviewBackfill = reply->property("isPreviewBackfill").toBool();
+    bool isGapBackfill = reply->property("isGapBackfill").toBool();
+    qint64 gapStopAtTs = reply->property("gapStopAtTs").toLongLong();
+    int gapPagesRemaining = reply->property("gapPagesRemaining").toInt();
     int status = reply->statusCode();
     QByteArray body = reply->readAll();
     reply->deleteLater();
@@ -388,14 +394,21 @@ void MatrixSync::onRoomMessagesReplyFinished()
     if (isPreviewBackfill) {
         if (m_previewBackfillInFlight > 0) m_previewBackfillInFlight--;
     }
+    if (isGapBackfill) {
+        if (m_gapBackfillInFlight > 0) m_gapBackfillInFlight--;
+    }
 
-    if (!isPreviewBackfill) {
+    if (!isPreviewBackfill && !isGapBackfill) {
         qDebug() << "[MatrixSync] Room history HTTP" << status << "for" << roomId << "isOlder:" << isOlder << "bytes:" << body.size();
     }
     if (status < 200 || status >= 300 || body.isEmpty()) {
-        if (!isOlder && !isPreviewBackfill) m_fetchedRooms.remove(roomId);
+        if (!isOlder && !isPreviewBackfill && !isGapBackfill) m_fetchedRooms.remove(roomId);
         if (isOlder) emit olderMessagesFetched(roomId, 0, !m_roomEndTokens.value(roomId).isEmpty());
         if (isPreviewBackfill) pumpPreviewBackfill();
+        if (isGapBackfill) {
+            m_gapBackfillActiveRooms.remove(roomId);
+            pumpGapBackfill();
+        }
         return;
     }
 
@@ -405,7 +418,7 @@ void MatrixSync::onRoomMessagesReplyFinished()
     QString startToken = root.value("start").toString();
     QString endToken = root.value("end").toString();
 
-    if (!isPreviewBackfill) {
+    if (!isPreviewBackfill && !isGapBackfill) {
         if (chunk.isEmpty() || endToken.isEmpty() || endToken == startToken) {
             m_roomEndTokens[roomId] = "";
         } else {
@@ -416,6 +429,10 @@ void MatrixSync::onRoomMessagesReplyFinished()
     if (chunk.isEmpty()) {
         if (isOlder) emit olderMessagesFetched(roomId, 0, false);
         if (isPreviewBackfill) pumpPreviewBackfill();
+        if (isGapBackfill) {
+            m_gapBackfillActiveRooms.remove(roomId);
+            pumpGapBackfill();
+        }
         return;
     }
 
@@ -486,6 +503,7 @@ void MatrixSync::onRoomMessagesReplyFinished()
 
     int saved = 0;
     qint64 latestTs = 0;
+    qint64 oldestChunkTs = 0;
     QVariantMap latestPreview;
 
     // chunk is newest-first (dir=b)
@@ -497,6 +515,9 @@ void MatrixSync::onRoomMessagesReplyFinished()
         qint64 tsMs = ev.value("origin_server_ts").toLongLong();
         QVariantMap content = ev.value("content").toMap();
         if (evId.isEmpty()) continue;
+        if (tsMs > 0 && (oldestChunkTs == 0 || tsMs < oldestChunkTs)) {
+            oldestChunkTs = tsMs;
+        }
 
         if (evType == "m.room.encrypted" && m_crypto) {
             QVariantMap decrypted = m_crypto->decryptMegolmEvent(roomId, content);
@@ -732,7 +753,7 @@ void MatrixSync::onRoomMessagesReplyFinished()
             pq.addBindValue(roomId);
             pq.exec();
         }
-        if (!isOlder && saved > 0 && !latestPreview.isEmpty()) {
+        if (!isOlder && !isGapBackfill && saved > 0 && !latestPreview.isEmpty()) {
             QByteArray prevBuf;
             jda.saveToBuffer(latestPreview, &prevBuf);
             QString newLastAct = isoTimestampFromMs(latestTs);
@@ -757,6 +778,29 @@ void MatrixSync::onRoomMessagesReplyFinished()
             emit roomMessagesFetched(roomId, saved > 0 ? saved : 1);
         }
         pumpPreviewBackfill();
+        return;
+    }
+
+    if (isGapBackfill) {
+        bool reachedAnchor = (gapStopAtTs > 0 && oldestChunkTs > 0 && oldestChunkTs <= gapStopAtTs);
+        bool canContinue = !reachedAnchor && gapPagesRemaining > 0 && !endToken.isEmpty() && endToken != startToken;
+        if (canContinue) {
+            GapBackfillJob nextJob;
+            nextJob.roomId = roomId;
+            nextJob.accountId = accountId;
+            nextJob.fromToken = endToken;
+            nextJob.stopAtTsMs = gapStopAtTs;
+            nextJob.pagesRemaining = gapPagesRemaining;
+            m_gapBackfillQueue.append(nextJob);
+        } else {
+            m_gapBackfillActiveRooms.remove(roomId);
+            qDebug() << "[MatrixSync] Gap backfill finished for" << roomId
+                     << "saved:" << saved << "reachedAnchor:" << reachedAnchor;
+        }
+        if (saved > 0) {
+            emit roomMessagesFetched(roomId, saved);
+        }
+        pumpGapBackfill();
         return;
     }
 
@@ -942,12 +986,16 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
     QList<QPair<QString, bool> > readOnlyChanges;
     QList<QPair<QString, QString> > priorityBackfillRooms;
     QList<QPair<QString, QString> > normalBackfillRooms;
+    QList<GapBackfillJob> gapBackfillJobs;
 
     for (QVariantMap::const_iterator rit = joinRooms.begin(); rit != joinRooms.end(); ++rit) {
         QString roomId = rit.key();
         QVariantMap roomObj = rit.value().toMap();
         QVariantList stateEvents = roomObj.value("state").toMap().value("events").toList();
-        QVariantList timelineEvents = roomObj.value("timeline").toMap().value("events").toList();
+        QVariantMap timelineObj = roomObj.value("timeline").toMap();
+        QVariantList timelineEvents = timelineObj.value("events").toList();
+        bool timelineLimited = timelineObj.value("limited", false).toBool();
+        QString timelinePrevBatch = timelineObj.value("prev_batch").toString();
 
         // Check if this room is a Matrix Space (skip spaces)
         bool isSpace = false;
@@ -1117,6 +1165,17 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             chatType = existingType;
         } else {
             chatType = "single";
+        }
+
+        // Capture latest saved message timestamp before inserting this sync's events (stop boundary for limited-timeline gap backfill)
+        qint64 preSyncLatestMsgTs = 0;
+        if (!isInitial && timelineLimited && !timelinePrevBatch.isEmpty()) {
+            QSqlQuery maxQ(msgDb);
+            maxQ.prepare("SELECT MAX(sortKey) FROM messages WHERE chatID = ?");
+            maxQ.addBindValue(roomId);
+            if (maxQ.exec() && maxQ.next()) {
+                preSyncLatestMsgTs = maxQ.value(0).toString().toLongLong();
+            }
         }
 
         // Process timeline events
@@ -1405,7 +1464,7 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
                 selfSentInTimeline = true;
             }
 
-            if (!isInitial && !isSender && !textBody.isEmpty()) {
+            if (!isInitial && !isSender && (!textBody.isEmpty() || bbType != "TEXT")) {
                 QVariantMap n;
                 n["accountID"] = accountID;
                 n["roomId"] = roomId;
@@ -1592,6 +1651,14 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             } else {
                 normalBackfillRooms.append(qMakePair(roomId, accountID));
             }
+        } else if (!isInitial && timelineLimited && !timelinePrevBatch.isEmpty() && !m_gapBackfillActiveRooms.contains(roomId)) {
+            GapBackfillJob job;
+            job.roomId = roomId;
+            job.accountId = accountID;
+            job.fromToken = timelinePrevBatch;
+            job.stopAtTsMs = preSyncLatestMsgTs;
+            job.pagesRemaining = (preSyncLatestMsgTs > 0) ? 10 : 1;
+            gapBackfillJobs.append(job);
         }
     }
 
@@ -1643,6 +1710,17 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
         m_previewBackfillDoneSinceRefresh = 0;
         qDebug() << "[MatrixSync] Queued" << m_previewBackfillQueue.size() << "rooms for server preview/activity backfill";
         pumpPreviewBackfill();
+    }
+    if (!isInitial && !gapBackfillJobs.isEmpty()) {
+        for (int gi = 0; gi < gapBackfillJobs.size(); ++gi) {
+            const GapBackfillJob &job = gapBackfillJobs.at(gi);
+            if (!m_gapBackfillActiveRooms.contains(job.roomId)) {
+                m_gapBackfillActiveRooms.insert(job.roomId);
+                m_gapBackfillQueue.append(job);
+            }
+        }
+        qDebug() << "[MatrixSync] Queued" << gapBackfillJobs.size() << "limited room(s) for gap backfill";
+        pumpGapBackfill();
     }
     return (!isInitial && chatMetadataChanged && totalMsgs == 0) ? 1 : totalMsgs;
 }
@@ -2197,6 +2275,34 @@ void MatrixSync::pumpPreviewBackfill()
         reply->setProperty("accountId", accountId);
         reply->setProperty("isOlder", false);
         reply->setProperty("isPreviewBackfill", true);
+        connect(reply, SIGNAL(finished()), this, SLOT(onRoomMessagesReplyFinished()));
+    }
+}
+
+void MatrixSync::pumpGapBackfill()
+{
+    if (m_accessToken.isEmpty() || !m_http) return;
+
+    while (m_gapBackfillInFlight < 2 && !m_gapBackfillQueue.isEmpty()) {
+        GapBackfillJob job = m_gapBackfillQueue.takeFirst();
+        QString encRoom = QString::fromLatin1(QUrl::toPercentEncoding(job.roomId));
+        QString encFrom = QString::fromLatin1(QUrl::toPercentEncoding(job.fromToken));
+        QString encFilter = QString::fromLatin1(QUrl::toPercentEncoding("{\"lazy_load_members\":true,\"types\":[\"m.room.message\",\"m.room.encrypted\",\"m.sticker\",\"m.reaction\"]}"));
+        QUrl url = matrixUrl("/_matrix/client/v3/rooms/" + encRoom +
+                             "/messages?dir=b&from=" + encFrom +
+                             "&limit=50&filter=" + encFilter);
+
+        m_gapBackfillInFlight++;
+        qDebug() << "[MatrixSync] Gap backfill fetching room" << job.roomId
+                 << "pagesLeft:" << job.pagesRemaining << "stopAtTs:" << job.stopAtTsMs;
+        ModernHttpReply *reply = m_http->get(url, authHeaders(), 30);
+        reply->setProperty("roomId", job.roomId);
+        reply->setProperty("accountId", job.accountId);
+        reply->setProperty("isOlder", false);
+        reply->setProperty("isPreviewBackfill", false);
+        reply->setProperty("isGapBackfill", true);
+        reply->setProperty("gapStopAtTs", job.stopAtTsMs);
+        reply->setProperty("gapPagesRemaining", job.pagesRemaining - 1);
         connect(reply, SIGNAL(finished()), this, SLOT(onRoomMessagesReplyFinished()));
     }
 }

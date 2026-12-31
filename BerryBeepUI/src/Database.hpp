@@ -67,6 +67,16 @@ public:
         const QString &preferredExt = "",
         const qint64 fileSize = 0 // Varsayılan değer eklendi
     );
+    Q_INVOKABLE bool isAutoDownloadEnabled(const QString &accountID, const QString &type) const;
+    Q_INVOKABLE void setAutoDownloadEnabled(const QString &accountID, const QString &type, bool enabled);
+    Q_INVOKABLE int getAutoDownloadMaxMB(const QString &accountID) const;
+    Q_INVOKABLE void setAutoDownloadMaxMB(const QString &accountID, int maxMB);
+    Q_INVOKABLE bool shouldAutoDownload(const QString &accountID, const QString &type, qint64 fileSize) const;
+    Q_INVOKABLE bool isAttachmentQueuedOrDownloading(const QString &messageId) const;
+    Q_INVOKABLE void enqueueAutoDownload(const QString &mxcUrl, const QString &messageId, const QString &fileName,
+                                         const QString &type, const QString &accountID,
+                                         const QString &preferredExt = "", qint64 fileSize = 0);
+    Q_INVOKABLE void processAutoDownloadsForRecentMessages();
     Q_INVOKABLE void downloadLocationMap(const QString &messageId, double lat, double lon);
     Q_INVOKABLE void fetchLinkPreview(const QString &messageId, const QString &url);
     Q_INVOKABLE void openUrl(const QString &url);
@@ -95,6 +105,7 @@ public:
     Q_INVOKABLE void deleteChat(const QString &chatID);
     Q_INVOKABLE void setPin(const QString &chatID, bool value);
     Q_INVOKABLE QVariantMap getImageDimensions(const QString &filePath);
+    Q_INVOKABLE QString getThumbPathForImage(const QString &localPath, const QString &msgId = QString());
     Q_INVOKABLE QString toPlainText(const QString& htmlText);
     Q_INVOKABLE void searchContacts(const QString &accountID, const QString &cursor, const QString &searchQuery);
     Q_INVOKABLE QVariantList getContactsFromDb(const QString &searchQuery, const QString &accountID);
@@ -213,7 +224,9 @@ private slots:
     void resumeSyncing();
     void performPeriodicSync();
     void onSyncResponseReceived();
+    void pruneOldImageThumbnails();
     void onAvatarDownloaded();
+    void processNextAutoDownload();
     void onContactsFetched();
     void onSelfAvatarFetched();
 
@@ -289,6 +302,22 @@ private:
     QList<QPair<QString, QString> > m_avatarDownloadQueue;
     void processAvatarDownloadQueue();
 
+    struct AutoDownloadJob {
+        QString mxcUrl;
+        QString messageId;
+        QString fileName;
+        QString type;
+        QString accountID;
+        QString preferredExt;
+        qint64 fileSize;
+    };
+    QList<AutoDownloadJob> m_autoDownloadQueue;
+    QSet<QString> m_autoDownloadEnqueuedIds;
+    QSet<QString> m_autoDownloadFailedIds;
+    QString m_activeAutoDownloadMsgId;
+    QString normalizeAutoDownloadKey(const QString &type) const;
+    void finishAutoDownloadJob(const QString &messageId, bool succeeded);
+
     struct PendingBridgeChat {
         QString accountID;
         QString botUserId;
@@ -305,6 +334,7 @@ private:
     };
     PendingBridgeChat m_pendingBridgeChat;
     QTimer *m_bridgePollTimer;
+    qint64 m_lastThumbPruneMs;
     QString normalizePhoneE164(const QString &rawPhone) const;
     void sendBridgeBotCommand(const QString &botRoomId, const QString &commandText);
     void createBridgeBotRoom();

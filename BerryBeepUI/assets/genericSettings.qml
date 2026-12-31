@@ -143,7 +143,7 @@ Page {
             Container {
                 layout: DockLayout {}
                 horizontalAlignment: HorizontalAlignment.Fill
-                minHeight: 120.0
+                minHeight: 76.0
                 Label {
                     text: "Personal Chats"
                     verticalAlignment: VerticalAlignment.Center
@@ -165,7 +165,7 @@ Page {
             Container {
                 layout: DockLayout {}
                 horizontalAlignment: HorizontalAlignment.Fill
-                minHeight: 120.0
+                minHeight: 76.0
                 Label {
                     text: "Groups & Communities"
                     verticalAlignment: VerticalAlignment.Center
@@ -187,7 +187,7 @@ Page {
             Container {
                 layout: DockLayout {}
                 horizontalAlignment: HorizontalAlignment.Fill
-                minHeight: 120.0
+                minHeight: 76.0
                 Label {
                     text: "Status Updates"
                     verticalAlignment: VerticalAlignment.Center
@@ -209,7 +209,7 @@ Page {
             Container {
                 layout: DockLayout {}
                 horizontalAlignment: HorizontalAlignment.Fill
-                minHeight: 120.0
+                minHeight: 76.0
                 Label {
                     text: "Channels"
                     verticalAlignment: VerticalAlignment.Center
@@ -226,7 +226,159 @@ Page {
                 }
             }
             
-            Divider { bottomMargin: 40.0 }
+            Divider { bottomMargin: 24.0 }
+            
+            // --- OTOMATİK İNDİRME AYARLARI ---
+            Label {
+                text: "Auto-Download Media"
+                textStyle.fontWeight: FontWeight.Bold
+                textStyle.fontSize: FontSize.Medium
+            }
+            Label {
+                text: "Downloads run in a queue only while the app is open."
+                textStyle.fontSize: FontSize.XSmall
+                textStyle.color: Color.DarkGray
+                multiline: true
+                bottomMargin: 8.0
+            }
+            Divider {}
+            
+            // ROW: Photos
+            Container {
+                layout: DockLayout {}
+                horizontalAlignment: HorizontalAlignment.Fill
+                minHeight: 76.0
+                Label {
+                    text: "Photos"
+                    verticalAlignment: VerticalAlignment.Center
+                    textStyle.fontSize: FontSize.Medium
+                }
+                ToggleButton {
+                    horizontalAlignment: HorizontalAlignment.Right
+                    verticalAlignment: VerticalAlignment.Center
+                    checked: dat.isAutoDownloadEnabled(accountID, "IMAGE")
+                    onCheckedChanged: {
+                        dat.setAutoDownloadEnabled(accountID, "IMAGE", checked);
+                        if (checked) dat.processAutoDownloadsForRecentMessages();
+                    }
+                }
+            }
+            Divider {}
+            
+            // ROW: Videos
+            Container {
+                layout: DockLayout {}
+                horizontalAlignment: HorizontalAlignment.Fill
+                minHeight: 76.0
+                Label {
+                    text: "Videos"
+                    verticalAlignment: VerticalAlignment.Center
+                    textStyle.fontSize: FontSize.Medium
+                }
+                ToggleButton {
+                    horizontalAlignment: HorizontalAlignment.Right
+                    verticalAlignment: VerticalAlignment.Center
+                    checked: dat.isAutoDownloadEnabled(accountID, "VIDEO")
+                    onCheckedChanged: {
+                        dat.setAutoDownloadEnabled(accountID, "VIDEO", checked);
+                        if (checked) dat.processAutoDownloadsForRecentMessages();
+                    }
+                }
+            }
+            Divider {}
+            
+            // ROW: Audio & Voice Notes
+            Container {
+                layout: DockLayout {}
+                horizontalAlignment: HorizontalAlignment.Fill
+                minHeight: 76.0
+                Label {
+                    text: "Audio & Voice Notes"
+                    verticalAlignment: VerticalAlignment.Center
+                    textStyle.fontSize: FontSize.Medium
+                }
+                ToggleButton {
+                    horizontalAlignment: HorizontalAlignment.Right
+                    verticalAlignment: VerticalAlignment.Center
+                    checked: dat.isAutoDownloadEnabled(accountID, "AUDIO")
+                    onCheckedChanged: {
+                        dat.setAutoDownloadEnabled(accountID, "AUDIO", checked);
+                        if (checked) dat.processAutoDownloadsForRecentMessages();
+                    }
+                }
+            }
+            Divider {}
+            
+            // ROW: Documents & Files
+            Container {
+                layout: DockLayout {}
+                horizontalAlignment: HorizontalAlignment.Fill
+                minHeight: 76.0
+                Label {
+                    text: "Documents & Files"
+                    verticalAlignment: VerticalAlignment.Center
+                    textStyle.fontSize: FontSize.Medium
+                }
+                ToggleButton {
+                    horizontalAlignment: HorizontalAlignment.Right
+                    verticalAlignment: VerticalAlignment.Center
+                    checked: dat.isAutoDownloadEnabled(accountID, "FILE")
+                    onCheckedChanged: {
+                        dat.setAutoDownloadEnabled(accountID, "FILE", checked);
+                        if (checked) dat.processAutoDownloadsForRecentMessages();
+                    }
+                }
+            }
+            Divider {}
+            
+            // ROW: Stickers
+            Container {
+                layout: DockLayout {}
+                horizontalAlignment: HorizontalAlignment.Fill
+                minHeight: 76.0
+                Label {
+                    text: "Stickers"
+                    verticalAlignment: VerticalAlignment.Center
+                    textStyle.fontSize: FontSize.Medium
+                }
+                ToggleButton {
+                    horizontalAlignment: HorizontalAlignment.Right
+                    verticalAlignment: VerticalAlignment.Center
+                    checked: dat.isAutoDownloadEnabled(accountID, "STICKER")
+                    onCheckedChanged: {
+                        dat.setAutoDownloadEnabled(accountID, "STICKER", checked);
+                        if (checked) dat.processAutoDownloadsForRecentMessages();
+                    }
+                }
+            }
+            Divider {}
+            
+            // ROW: Maximum File Size (MB)
+            DropDown {
+                id: maxSizeDropDown
+                title: "Maximum File Size"
+                topMargin: 16.0
+                Option { text: "2 MB"; value: 2; selected: dat.getAutoDownloadMaxMB(accountID) === 2 }
+                Option { text: "5 MB"; value: 5; selected: dat.getAutoDownloadMaxMB(accountID) === 5 }
+                Option { text: "10 MB"; value: 10; selected: dat.getAutoDownloadMaxMB(accountID) === 10 }
+                Option { text: "25 MB"; value: 25; selected: dat.getAutoDownloadMaxMB(accountID) === 25 }
+                Option { text: "50 MB"; value: 50; selected: dat.getAutoDownloadMaxMB(accountID) === 50 }
+                Option { text: "Unlimited"; value: 0; selected: dat.getAutoDownloadMaxMB(accountID) === 0 }
+                onSelectedValueChanged: {
+                    if (accountID && accountID !== "" && selectedValue !== undefined) {
+                        dat.setAutoDownloadMaxMB(accountID, selectedValue);
+                        dat.processAutoDownloadsForRecentMessages();
+                    }
+                }
+            }
+            Label {
+                text: "Files larger than this size will not auto-download and can be downloaded manually."
+                textStyle.fontSize: FontSize.XSmall
+                textStyle.color: Color.DarkGray
+                multiline: true
+                topMargin: 4.0
+                bottomMargin: 30.0
+            }
         
         }
     }

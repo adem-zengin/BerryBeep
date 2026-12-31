@@ -713,6 +713,52 @@ using namespace bb::data;
 using namespace bb::system;
 using namespace bb::pim::contacts;
 
+static QString sanitizeThumbKey(const QString &msgId) {
+    QString key = msgId;
+    key.remove('$');
+    int colonIdx = key.indexOf(':');
+    if (colonIdx > 0) key = key.left(colonIdx);
+    key.replace(QRegExp("[^A-Za-z0-9_-]"), "_");
+    return key;
+}
+
+static QString ensureImageThumbnail(const QString &localFilePath, const QString &msgId, int maxDim = 480) {
+    QString cleanPath = localFilePath;
+    if (cleanPath.startsWith("file://")) cleanPath = cleanPath.mid(7);
+    if (cleanPath.isEmpty() || !QFile::exists(cleanPath)) return cleanPath;
+
+    QString key = sanitizeThumbKey(msgId);
+    if (key.isEmpty()) key = sanitizeThumbKey(QFileInfo(cleanPath).completeBaseName());
+    if (key.isEmpty()) return cleanPath;
+
+    const QString thumbDir = "/accounts/1000/shared/misc/BerryBeep/images/thumbs";
+    const QString thumbPath = thumbDir + "/THUMB_" + key + ".jpg";
+    if (QFile::exists(thumbPath)) return thumbPath;
+
+    QImageReader reader(cleanPath);
+    QSize origSize = reader.size();
+    if (origSize.isValid() && origSize.width() <= maxDim && origSize.height() <= maxDim && QFileInfo(cleanPath).size() <= 80 * 1024) {
+        return cleanPath;
+    }
+    if (origSize.isValid() && (origSize.width() > maxDim || origSize.height() > maxDim)) {
+        QSize scaled = origSize;
+        scaled.scale(maxDim, maxDim, Qt::KeepAspectRatio);
+        reader.setScaledSize(scaled);
+    }
+
+    QImage img = reader.read();
+    if (img.isNull()) return cleanPath;
+    if (img.width() > maxDim || img.height() > maxDim) {
+        img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+
+    QDir().mkpath(thumbDir);
+    if (img.save(thumbPath, "JPEG", 82)) {
+        return thumbPath;
+    }
+    return cleanPath;
+}
+
 Database::Database(QObject *parent) : QObject(parent)
 {
     // --- GLOBAL SSL/TLS KONFİGÜRASYONU ---
@@ -741,6 +787,7 @@ Database::Database(QObject *parent) : QObject(parent)
     m_bridgePollTimer->setInterval(1500);
     connect(m_bridgePollTimer, SIGNAL(timeout()), this, SLOT(pollBridgeBotReply()));
     m_audioRecorder = 0;
+    m_lastThumbPruneMs = 0;
     m_voiceTimer = 0;
     m_voiceStartMs = 0;
 
@@ -798,11 +845,13 @@ Database::Database(QObject *parent) : QObject(parent)
     connect(m_matrixSync, SIGNAL(reactionSent(QString,QString)), this, SIGNAL(reactionSentSuccessfully(QString,QString)));
     connect(m_matrixSync, SIGNAL(messageDeleted(QString)), this, SIGNAL(messageDeletedSuccessfully(QString)));
     connect(m_matrixSync, SIGNAL(messageEdited(QString)), this, SIGNAL(messageEditedSuccessfully(QString)));
-    connect(m_matrixSync, SIGNAL(incomingNotification(QString,QString,QString,QString,QString)),
+    connect(m_matrixSync, SIGNAL(incomingMessageNotification(QString,QString,QString,QString,QString)),
             this, SLOT(sendNotificationToService(QString,QString,QString,QString,QString)));
 
     connect(this, SIGNAL(imageDownloaded(QString,QString)), this, SLOT(onForwardMediaDownloaded(QString,QString)));
     connect(this, SIGNAL(downloadFailed(QString,QString)), this, SLOT(onForwardMediaDownloadFailed(QString,QString)));
+
+    QTimer::singleShot(15000, this, SLOT(pruneOldImageThumbnails()));
 }
 
 // REST Isteklerinde olusan SSL hatalarini otomatik bastiran slot
@@ -1368,6 +1417,10 @@ void Database::onMatrixIncrementalSyncFinished(int newMessagesCount) {
         }
         emit dataRefreshRequested();
         emit messagesUpdated();
+        qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        if (nowMs - m_lastThumbPruneMs > 300000) {
+            pruneOldImageThumbnails();
+        }
     }
 }
 
@@ -2703,6 +2756,15 @@ QVariantList Database::getMessagesForChat(const QString &accountID, const QStrin
 
                     if (QFile::exists(localPath)) {
                         message["localImagePath"] = "file://" + localPath;
+                        if (msgType == "IMAGE") {
+                            message["thumbImagePath"] = "file://" + ensureImageThumbnail(localPath, msgId);
+                        } else {
+                            message["thumbImagePath"] = "";
+                        }
+                        message["isDownloading"] = false;
+                    } else {
+                        message["thumbImagePath"] = "";
+                        message["isDownloading"] = isAttachmentQueuedOrDownloading(msgId);
                     }
                 }
             }
@@ -2775,7 +2837,7 @@ QVariantList Database::getMessagesForChat(const QString &accountID, const QStrin
                             mentionImgLocalUrl = "/accounts/1000/shared/misc/BerryBeep/images/IMAGE" + localDtMen.toString("_yyMMdd_") + safeLinkedId + "." + (menMimeType.contains("png") ? "png" : "jpg");
                         }
                         if (QFile::exists(mentionImgLocalUrl)) {
-                            mentionImgLocalUrl = "file://" + mentionImgLocalUrl;
+                            mentionImgLocalUrl = "file://" + ensureImageThumbnail(mentionImgLocalUrl, linkedMessageID);
                         } else {
                             mentionImgLocalUrl = "asset:///images/ic_view_image.png";
                         }
@@ -3040,6 +3102,7 @@ void Database::downloadAttachment(const QString &mxcUrl, const QString &messageI
         }
         if (validCached) {
             emit imageDownloaded(messageId, "file://" + localPath);
+            finishAutoDownloadJob(messageId, true);
             return;
         }
     }
@@ -3056,7 +3119,10 @@ void Database::downloadAttachment(const QString &mxcUrl, const QString &messageI
     } else {
         url = QUrl(mxcUrl);
     }
-    if (!url.isValid()) return;
+    if (!url.isValid()) {
+        finishAutoDownloadJob(messageId, false);
+        return;
+    }
 
     QMap<QString, QString> headers;
     headers["Authorization"] = "Bearer " + m_accessToken;
@@ -3092,6 +3158,7 @@ void Database::onAttachmentDownloaded() {
             userMsg = QString("Download failed (HTTP %1)").arg(statusCode);
         }
         emit downloadFailed(messageId, userMsg);
+        finishAutoDownloadJob(messageId, false);
         return;
     }
 
@@ -3125,14 +3192,19 @@ void Database::onAttachmentDownloaded() {
     if (rawData.isEmpty()) {
         qWarning() << "[DATABASE] Media decryption/download produced empty data for:" << messageId;
         emit downloadFailed(messageId, "Media decryption failed");
+        finishAutoDownloadJob(messageId, false);
         return;
     }
 
     // WebP -> PNG conversion for BB10 native ImageView compatibility (stickers & webp images)
     if (rawData.size() >= 12 && rawData.left(4) == "RIFF" && rawData.mid(8, 4) == "WEBP") {
         if (decodeWebpToPng(rawData, localPath)) {
+            if (localPath.contains("/images/")) {
+                ensureImageThumbnail(localPath, messageId);
+            }
             emit downloadProgress(messageId, 100);
             emit imageDownloaded(messageId, "file://" + localPath);
+            finishAutoDownloadJob(messageId, true);
             return;
         }
     }
@@ -3142,6 +3214,7 @@ void Database::onAttachmentDownloaded() {
         if (decodeOggOpusToWav(rawData, localPath)) {
             emit downloadProgress(messageId, 100);
             emit imageDownloaded(messageId, "file://" + localPath);
+            finishAutoDownloadJob(messageId, true);
             return;
         }
     }
@@ -3151,10 +3224,224 @@ void Database::onAttachmentDownloaded() {
         file.write(rawData);
         file.close();
         qDebug() << "[DATABASE] Saved attachment:" << localPath << "bytes:" << rawData.size() << "hdr:" << rawData.left(8).toHex();
+        if (localPath.contains("/images/")) {
+            ensureImageThumbnail(localPath, messageId);
+        }
         emit downloadProgress(messageId, 100);
         emit imageDownloaded(messageId, "file://" + localPath);
+        finishAutoDownloadJob(messageId, true);
     } else {
         qWarning() << "[DATABASE] Failed to open file for writing:" << localPath << file.errorString();
+        emit downloadFailed(messageId, "Failed to save file");
+        finishAutoDownloadJob(messageId, false);
+    }
+}
+
+QString Database::normalizeAutoDownloadKey(const QString &type) const {
+    QString u = type.trimmed().toUpper();
+    if (u.contains("STICKER")) return "sticker";
+    if (u.contains("IMAGE") || u.contains("PHOTO")) return "image";
+    if (u.contains("VIDEO")) return "video";
+    if (u.contains("AUDIO") || u.contains("VOICE")) return "audio";
+    if (u.contains("FILE") || u.contains("DOCUMENT")) return "file";
+    return "";
+}
+
+bool Database::isAutoDownloadEnabled(const QString &accountID, const QString &type) const {
+    if (accountID.isEmpty()) return false;
+    QString key = normalizeAutoDownloadKey(type);
+    if (key.isEmpty()) return false;
+    bool defaultVal = (key == "sticker" || key == "image");
+    return m_settings.value("autodl_" + key + "_" + accountID, defaultVal).toBool();
+}
+
+void Database::setAutoDownloadEnabled(const QString &accountID, const QString &type, bool enabled) {
+    if (accountID.isEmpty()) return;
+    QString key = normalizeAutoDownloadKey(type);
+    if (key.isEmpty()) return;
+    m_settings.setValue("autodl_" + key + "_" + accountID, enabled);
+    m_settings.sync();
+}
+
+int Database::getAutoDownloadMaxMB(const QString &accountID) const {
+    if (accountID.isEmpty()) return 10;
+    return m_settings.value("autodl_max_mb_" + accountID, 10).toInt();
+}
+
+void Database::setAutoDownloadMaxMB(const QString &accountID, int maxMB) {
+    if (accountID.isEmpty()) return;
+    if (maxMB < 0) maxMB = 0;
+    m_settings.setValue("autodl_max_mb_" + accountID, maxMB);
+    m_settings.sync();
+}
+
+bool Database::shouldAutoDownload(const QString &accountID, const QString &type, qint64 fileSize) const {
+    if (!isAutoDownloadEnabled(accountID, type)) return false;
+    int maxMB = getAutoDownloadMaxMB(accountID);
+    if (maxMB > 0 && fileSize > 0) {
+        qint64 limitBytes = (qint64)maxMB * 1024LL * 1024LL;
+        if (fileSize > limitBytes) return false;
+    }
+    return true;
+}
+
+bool Database::isAttachmentQueuedOrDownloading(const QString &messageId) const {
+    if (messageId.isEmpty()) return false;
+    return (m_activeAutoDownloadMsgId == messageId || m_autoDownloadEnqueuedIds.contains(messageId));
+}
+
+void Database::enqueueAutoDownload(const QString &mxcUrl, const QString &messageId, const QString &fileName,
+                                   const QString &type, const QString &accountID,
+                                   const QString &preferredExt, qint64 fileSize) {
+    if (mxcUrl.isEmpty() || messageId.isEmpty() || fileName.isEmpty()) return;
+    if (m_activeAutoDownloadMsgId == messageId || m_autoDownloadEnqueuedIds.contains(messageId)) return;
+    if (m_autoDownloadFailedIds.contains(messageId)) return;
+
+    AutoDownloadJob job;
+    job.mxcUrl = mxcUrl;
+    job.messageId = messageId;
+    job.fileName = fileName;
+    job.type = type;
+    job.accountID = accountID;
+    job.preferredExt = preferredExt;
+    job.fileSize = fileSize;
+
+    m_autoDownloadEnqueuedIds.insert(messageId);
+    m_autoDownloadQueue.append(job);
+
+    if (m_activeAutoDownloadMsgId.isEmpty()) {
+        QTimer::singleShot(50, this, SLOT(processNextAutoDownload()));
+    }
+}
+
+void Database::processNextAutoDownload() {
+    if (!m_activeAutoDownloadMsgId.isEmpty()) return;
+    if (m_autoDownloadQueue.isEmpty()) return;
+
+    AutoDownloadJob job = m_autoDownloadQueue.takeFirst();
+    m_activeAutoDownloadMsgId = job.messageId;
+    emit downloadProgress(job.messageId, 1);
+    downloadAttachment(job.mxcUrl, job.messageId, job.fileName, job.type, job.accountID, job.preferredExt, job.fileSize);
+}
+
+void Database::finishAutoDownloadJob(const QString &messageId, bool succeeded) {
+    if (messageId.isEmpty()) return;
+    m_autoDownloadEnqueuedIds.remove(messageId);
+    if (!succeeded) {
+        m_autoDownloadFailedIds.insert(messageId);
+    } else {
+        m_autoDownloadFailedIds.remove(messageId);
+    }
+    if (m_activeAutoDownloadMsgId == messageId) {
+        m_activeAutoDownloadMsgId.clear();
+        if (!m_autoDownloadQueue.isEmpty()) {
+            QTimer::singleShot(150, this, SLOT(processNextAutoDownload()));
+        }
+    }
+}
+
+void Database::processAutoDownloadsForRecentMessages() {
+    QSqlDatabase mdb = QSqlDatabase::database("messages_db_conn");
+    if (!mdb.isOpen()) return;
+
+    QSqlQuery q(mdb);
+    q.prepare("SELECT id, accountID, type, timestamp, attachments, isDeleted "
+              "FROM messages "
+              "WHERE attachments IS NOT NULL AND attachments != '' AND (isDeleted IS NULL OR isDeleted = 0) "
+              "ORDER BY timestamp DESC LIMIT 30");
+    if (!q.exec()) return;
+
+    bb::data::JsonDataAccess jda;
+    while (q.next()) {
+        QString msgId = q.value(0).toString();
+        QString accountID = q.value(1).toString();
+        QString msgType = q.value(2).toString().toUpper();
+        QString tsStr = q.value(3).toString();
+        QString attJson = q.value(4).toString();
+
+        if (msgId.isEmpty() || accountID.isEmpty() || attJson.isEmpty()) continue;
+        if (msgType == "LOCATION" || msgType == "TEXT") continue;
+        if (m_activeAutoDownloadMsgId == msgId || m_autoDownloadEnqueuedIds.contains(msgId) || m_autoDownloadFailedIds.contains(msgId)) continue;
+
+        QVariantList attList = jda.loadFromBuffer(attJson.toUtf8()).toList();
+        if (attList.isEmpty()) continue;
+        QVariantMap att0 = attList.first().toMap();
+        if (att0.value("type").toString() == "link_preview") continue;
+
+        QString mxcUrl = att0.value("id").toString();
+        qint64 fileSize = att0.value("fileSize").toLongLong();
+        if (mxcUrl.isEmpty()) continue;
+
+        if (!shouldAutoDownload(accountID, msgType, fileSize)) continue;
+
+        QString mimeType = att0.value("mimeType").toString().toLower();
+        QString typeUpper = mimeType.toUpper();
+        bool isVoiceNote = att0.value("isVoiceNote").toBool();
+
+        QString subDir = "files";
+        if (msgType == "STICKER") subDir = "stickers";
+        else if (typeUpper.contains("VIDEO")) subDir = "videos";
+        else if (typeUpper.contains("AUDIO") || typeUpper.contains("VOICE") || isVoiceNote) subDir = "audio";
+        else if (typeUpper.contains("IMAGE")) subDir = "images";
+
+        QString cleanFileName = att0.value("fileName").toString().trimmed();
+        QString lowerFileName = cleanFileName.toLower();
+        bool isGenericName = lowerFileName.isEmpty()
+            || lowerFileName == "image.jpg"
+            || lowerFileName == "image.jpeg"
+            || lowerFileName == "image.png"
+            || lowerFileName == "image.webp"
+            || lowerFileName == "sticker"
+            || lowerFileName == "[sticker]"
+            || lowerFileName == "sticker.webp"
+            || lowerFileName == "sticker.png"
+            || lowerFileName == "video.mp4"
+            || lowerFileName == "voice message.ogg"
+            || lowerFileName == "voice_message.ogg"
+            || lowerFileName == "audio.ogg"
+            || lowerFileName == "audio.m4a"
+            || lowerFileName == "file"
+            || lowerFileName == "attachment"
+            || msgType == "STICKER";
+
+        QString ext0 = QFileInfo(cleanFileName).suffix().toLower();
+        if (ext0 == "webp" || typeUpper.contains("WEBP")) {
+            ext0 = "png";
+            isGenericName = true;
+        }
+        if (subDir == "audio" && (ext0 == "ogg" || ext0 == "oga" || ext0 == "opus" || typeUpper.contains("OGG") || typeUpper.contains("OPUS") || isVoiceNote)) {
+            ext0 = "wav";
+            isGenericName = true;
+        }
+        if (ext0.isEmpty()) {
+            if (subDir == "stickers") ext0 = "png";
+            else if (subDir == "videos") ext0 = "mp4";
+            else if (subDir == "audio") ext0 = "wav";
+            else if (subDir == "images") ext0 = typeUpper.contains("PNG") ? "png" : "jpg";
+            else ext0 = "bin";
+        }
+
+        QString finalFileName = cleanFileName;
+        if (isGenericName) {
+            QDateTime utcDt = QDateTime::fromString(tsStr, Qt::ISODate);
+            utcDt.setTimeSpec(Qt::UTC);
+            QDateTime localDt = utcDt.isValid() ? utcDt.toLocalTime() : QDateTime::currentDateTime();
+            QString safeMsgId = msgId;
+            safeMsgId.remove('$');
+            int colonIdx = safeMsgId.indexOf(':');
+            if (colonIdx > 0) safeMsgId = safeMsgId.left(colonIdx);
+            safeMsgId.replace(QRegExp("[^A-Za-z0-9_-]"), "_");
+            finalFileName = msgType + localDt.toString("_yyMMdd_") + safeMsgId + "." + ext0;
+        }
+
+        QString localPath = "/accounts/1000/shared/misc/BerryBeep/" + subDir + "/" + finalFileName;
+        if (QFile::exists(localPath)) continue;
+
+        QString ext = "";
+        int lastDot = finalFileName.lastIndexOf('.');
+        if (lastDot != -1) ext = finalFileName.mid(lastDot);
+
+        enqueueAutoDownload(mxcUrl, msgId, finalFileName, msgType, accountID, ext, fileSize);
     }
 }
 
@@ -7493,6 +7780,11 @@ QVariantMap Database::buildOptimisticPendingMsg(const QString &pendingId, const 
         else if (bytes > 0) sizeStr = QString::number(bytes) + " B";
         msg["fileSizeStr"] = sizeStr;
         msg["localImagePath"] = cleanPath.isEmpty() ? "" : ("file://" + cleanPath);
+        if (upperType == "IMAGE" && !cleanPath.isEmpty() && fi.exists()) {
+            msg["thumbImagePath"] = "file://" + ensureImageThumbnail(cleanPath, pendingId);
+        } else {
+            msg["thumbImagePath"] = "";
+        }
         if ((upperType == "IMAGE" || upperType == "STICKER") && !cleanPath.isEmpty() && fi.exists()) {
             msg["size"] = getImageDimensions(cleanPath);
         } else {
@@ -7508,6 +7800,67 @@ QVariantMap Database::buildOptimisticPendingMsg(const QString &pendingId, const 
     }
 
     return msg;
+}
+
+QString Database::getThumbPathForImage(const QString &localPath, const QString &msgId) {
+    if (localPath.isEmpty()) return QString();
+    QString thumb = ensureImageThumbnail(localPath, msgId);
+    if (thumb.isEmpty()) return localPath;
+    if (thumb.startsWith("file://") || thumb.startsWith("asset://")) return thumb;
+    return "file://" + thumb;
+}
+
+void Database::pruneOldImageThumbnails() {
+    m_lastThumbPruneMs = QDateTime::currentMSecsSinceEpoch();
+    const QString thumbDirPath = "/accounts/1000/shared/misc/BerryBeep/images/thumbs";
+    QDir thumbDir(thumbDirPath);
+    if (!thumbDir.exists()) return;
+
+    QStringList existingThumbs = thumbDir.entryList(QStringList() << "THUMB_*.jpg", QDir::Files);
+    if (existingThumbs.isEmpty()) return;
+
+    QSqlDatabase db = QSqlDatabase::database("messages_db_conn");
+    if (!db.isOpen()) return;
+
+    QSet<QString> keepFiles;
+    QSqlQuery chatQ(db);
+    if (chatQ.exec("SELECT DISTINCT chatID FROM messages")) {
+        QSqlQuery topQ(db);
+        topQ.prepare("SELECT id, type, linkedMessageID FROM messages WHERE chatID = ? ORDER BY sortKey DESC LIMIT 25");
+        while (chatQ.next()) {
+            QString cid = chatQ.value(0).toString();
+            if (cid.isEmpty()) continue;
+            topQ.bindValue(0, cid);
+            if (topQ.exec()) {
+                while (topQ.next()) {
+                    QString mid = topQ.value(0).toString();
+                    QString mtype = topQ.value(1).toString();
+                    QString linkedId = topQ.value(2).toString();
+                    if (mtype == "IMAGE" && !mid.isEmpty()) {
+                        QString k = sanitizeThumbKey(mid);
+                        if (!k.isEmpty()) keepFiles.insert("THUMB_" + k + ".jpg");
+                    }
+                    if (!linkedId.isEmpty()) {
+                        QString lk = sanitizeThumbKey(linkedId);
+                        if (!lk.isEmpty()) keepFiles.insert("THUMB_" + lk + ".jpg");
+                    }
+                }
+            }
+        }
+    }
+
+    int removed = 0;
+    for (int i = 0; i < existingThumbs.size(); ++i) {
+        const QString &fname = existingThumbs.at(i);
+        if (!keepFiles.contains(fname)) {
+            if (thumbDir.remove(fname)) {
+                removed++;
+            }
+        }
+    }
+    if (removed > 0) {
+        qDebug() << "[THUMBS] Pruned" << removed << "stale image thumbnails outside latest 25 messages per chat (kept" << (existingThumbs.size() - removed) << ")";
+    }
 }
 
 void Database::processNextForwardJob() {

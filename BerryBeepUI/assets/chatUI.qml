@@ -69,8 +69,28 @@ Page {
     property variant cPrimaryDark50: Color.create("#333333")
     property variant cHeaderBg: Color.create("#f5f5f5")
     property variant cHeaderText: Color.create("#444444")
+    property variant senderPalette: [
+        Color.create("#D32F2F"), // Red
+        Color.create("#1565C0"), // Blue
+        Color.create("#2E7D32"), // Green
+        Color.create("#7B1FA2"), // Purple
+        Color.create("#F57F17"), // Gold
+        Color.create("#00838F"), // Cyan
+        Color.create("#C2185B"), // Magenta
+        Color.create("#5D4037")  // Brown
+    ]
     property string pendingDeleteChatId: ""
     property string pendingDeleteMsgId: ""
+
+    function getSenderColor(name) {
+        if (!name || name === "") return cPrimaryDark90;
+        var s = ("" + name).toLowerCase().trim();
+        var hash = 5381;
+        for (var i = 0; i < s.length; i++) {
+            hash = ((hash << 5) + hash + s.charCodeAt(i)) & 0x7fffffff;
+        }
+        return senderPalette[hash % senderPalette.length];
+    }
 
     function updateCachedColors() {
         cBubble = Color.create(bubbleColor);
@@ -83,6 +103,25 @@ Page {
         cPrimaryDark50 = Color.create(darkenColor(primaryColor, 50));
         cHeaderBg = isDark ? Color.create("#282828") : Color.create("#f5f5f5");
         cHeaderText = isDark ? Color.White : Color.create("#444444");
+        senderPalette = isDark ? [
+            Color.create("#FF6E6E"), // Red
+            Color.create("#5CAEFF"), // Blue
+            Color.create("#4EE08A"), // Green
+            Color.create("#C880FF"), // Purple
+            Color.create("#FFD54F"), // Gold
+            Color.create("#26E6D6"), // Cyan
+            Color.create("#FF70B8"), // Pink
+            Color.create("#D7A86E")  // Sand
+        ] : [
+            Color.create("#D32F2F"), // Red
+            Color.create("#1565C0"), // Blue
+            Color.create("#2E7D32"), // Green
+            Color.create("#7B1FA2"), // Purple
+            Color.create("#F57F17"), // Gold
+            Color.create("#00838F"), // Cyan
+            Color.create("#C2185B"), // Magenta
+            Color.create("#5D4037")  // Brown
+        ];
     }
 
     onBubbleColorChanged: updateCachedColors()
@@ -125,12 +164,28 @@ Page {
         }
         if (msg.localImagePath && msg.localImagePath !== "") return;
         if (requestedStickers[msg.id]) return;
-        if (msg.type === "STICKER" && msg.mxcUrl) {
-            requestedStickers[msg.id] = true;
-            dat.downloadAttachment(msg.mxcUrl, msg.id, msg.fileName || "", "STICKER", chatPage.accountID, msg.extension || ".png", msg.fileSize || 0);
-        } else if (msg.type === "LOCATION" && (msg.locLat || msg.locLon)) {
+        if (msg.type === "LOCATION" && (msg.locLat || msg.locLon)) {
             requestedStickers[msg.id] = true;
             dat.downloadLocationMap(msg.id, msg.locLat, msg.locLon);
+            return;
+        }
+        if (msg.mxcUrl && msg.type && msg.type !== "TEXT") {
+            var fSize = msg.fileSize ? msg.fileSize : 0;
+            if (dat.shouldAutoDownload(chatPage.accountID, msg.type, fSize)) {
+                requestedStickers[msg.id] = true;
+                msg.isDownloading = true;
+                msg.downloadProgress = msg.downloadProgress ? msg.downloadProgress : 0;
+                // Update model item if already inserted
+                for (var mi = 0; mi < messageModel.size(); mi++) {
+                    var mItem = messageModel.value(mi);
+                    if (mItem && mItem.id === msg.id) {
+                        mItem.isDownloading = true;
+                        messageModel.replace(mi, mItem);
+                        break;
+                    }
+                }
+                dat.enqueueAutoDownload(msg.mxcUrl, msg.id, msg.fileName || "", msg.type, chatPage.accountID, msg.extension || "", fSize);
+            }
         }
     }
     property variant appObject :app
@@ -465,6 +520,7 @@ Page {
                     dbItem.isDownloading = modelItem.isDownloading;
                     dbItem.downloadProgress = modelItem.downloadProgress;
                     dbItem.localImagePath = modelItem.localImagePath;
+                    dbItem.thumbImagePath = modelItem.thumbImagePath;
                     messageModel.replace(m, dbItem);
                     //hasChanges = true; // 2. Değişim: Mesaj içeriği/reaksiyon güncellendi
                 }
@@ -550,6 +606,7 @@ Page {
                     }
                     if ((!newMsg.localImagePath || newMsg.localImagePath === "") && oldPending && oldPending.localImagePath) {
                         newMsg.localImagePath = oldPending.localImagePath;
+                        newMsg.thumbImagePath = oldPending.thumbImagePath ? oldPending.thumbImagePath : oldPending.localImagePath;
                     }
                     messageModel.replace(matchedPendingIndex, newMsg);
                     hasChanges = true; // Bekleyen mesaj gerçek veritabanı mesajına dönüştü
@@ -631,8 +688,9 @@ Page {
         for (var i = 0; i < messageModel.size(); i++) {
             var item = messageModel.value(i);
             if (item.id === messageId) {
-                // Update item with localImagePath
+                // Update item with localImagePath and cached thumbnail
                 item.localImagePath = localPath;
+                item.thumbImagePath = (item.type === "IMAGE") ? dat.getThumbPathForImage(localPath, messageId) : "";
                 item.isDownloading = false;
                 item.downloadProgress = 0;
                 messageModel.replace(i, item);
@@ -643,8 +701,8 @@ Page {
         for (var i = 0; i < messageModel.size(); i++) {
             var item = messageModel.value(i);
             if (item.linkedMessageID === messageId) {
-                // Update item with localImagePath
-                item.mentionImgLocalUrl = localPath;
+                // Update item with cached thumbnail for reply preview
+                item.mentionImgLocalUrl = dat.getThumbPathForImage(localPath, messageId);
                 messageModel.replace(i, item);
             }
         }
@@ -1220,6 +1278,24 @@ Page {
                         dat.openUrl(url);
                     }
                 }
+
+                function jumpToMessage(msgId) {
+                    if (!msgId || msgId === "") return;
+                    for (var i = 0; i < messageModel.size(); i++) {
+                        var item = messageModel.value(i);
+                        if (item && item.id === msgId) {
+                            if (i === messageModel.size() - 1) {
+                                listView.scrollToPosition(ScrollPosition.End, ScrollAnimation.Default);
+                            } else {
+                                listView.scrollToItem([ i ], ScrollAnimation.Default);
+                            }
+                            return;
+                        }
+                    }
+                    chatPage.targetMessageID = msgId;
+                    loadMessages();
+                    dat.requestDelayedScroll();
+                }
         
                 // Reduced padding since we are now using a StackLayout
                 bottomPadding: ui.du(2.0)
@@ -1664,7 +1740,7 @@ Page {
                                             visible: (rootMessageItem.chatType !== "single" && rootMessageItem.chatType !== "channel" && ! ListItemData.isSender && ListItemData.senderName.indexOf("bot") === -1);
                                             text: ListItemData.senderName
                                             textStyle.fontWeight: FontWeight.Bold
-                                            textStyle.color: rootMessageItem.listView.rootPage.cPrimaryDark90
+                                            textStyle.color: rootMessageItem.listView.rootPage.getSenderColor(ListItemData.senderName)
                                             textStyle.fontSize: FontSize.XSmall
                                         }
                                         
@@ -1675,11 +1751,22 @@ Page {
                                             background: ListItemData.isSender ? rootMessageItem.listView.rootPage.cBubbleDark15 : rootMessageItem.listView.rootPage.cIncomingInnerBg
                                             bottomMargin: ui.du(1.0)
                                             layout: StackLayout { orientation: LayoutOrientation.LeftToRight}
+                                            gestureHandlers: [
+                                                TapHandler {
+                                                    onTapped: {
+                                                        if (!rootMessageItem.listView.rootPage.isSelectionMode && ListItemData.linkedMessageID && ListItemData.linkedMessageID !== "") {
+                                                            rootMessageItem.listView.jumpToMessage(ListItemData.linkedMessageID);
+                                                        }
+                                                    }
+                                                }
+                                            ]
                                             Container {
                                                 preferredWidth:ui.du(1.0)
                                                 minWidth: ui.du(1.0)
                                                 verticalAlignment: VerticalAlignment.Fill
-                                                background: ListItemData.mentionSenderName==="You" ? rootMessageItem.listView.rootPage.cPrimaryDark50 : Color.Gray
+                                                background: ListItemData.mentionSenderName === "You"
+                                                            ? rootMessageItem.listView.rootPage.cPrimaryDark50
+                                                            : rootMessageItem.listView.rootPage.getSenderColor(ListItemData.mentionSenderName)
                                             }
                                             Container {
                                                 bottomMargin: ui.du(1.0)
@@ -1698,6 +1785,9 @@ Page {
                                                     text: ListItemData.mentionSenderName !== undefined ? ListItemData.mentionSenderName : "Bilinmeyen"
                                                     textStyle.fontSize: FontSize.XSmall
                                                     textStyle.fontWeight: FontWeight.Bold
+                                                    textStyle.color: ListItemData.mentionSenderName === "You"
+                                                                     ? rootMessageItem.listView.rootPage.cPrimaryDark90
+                                                                     : rootMessageItem.listView.rootPage.getSenderColor(ListItemData.mentionSenderName)
                                                     bottomMargin: 0
                                                     //visible: rootMessageItem.chatType !== "single"; 
                                                 }
@@ -1751,10 +1841,7 @@ Page {
                                             visible: (ListItemData.type && ListItemData.type === "IMAGE")
                                             background: ListItemData.isSender ? rootMessageItem.listView.rootPage.cBubbleDark15 : rootMessageItem.listView.rootPage.cIncomingInnerBg
                                             preferredWidth: ListItemData.size ? contWidth : rootMessageItem.listView.displayWidth * 0.5
-                                            preferredHeight: {if(ListItemData.localImagePath === undefined || ListItemData.localImagePath === "") {if (ratio>1.25){return contWidth*1.25} else{return contHeight} }
-                                            else {if (ratio>1.25) return contWidth*1.25
-                                                    else return undefined}
-                                            }
+                                            preferredHeight: (ratio > 1.25) ? (contWidth * 1.25) : contHeight
                                             //preferredHeight:contHeight                                       
                                             horizontalAlignment: HorizontalAlignment.Center
                                             bottomMargin: ui.du(1.0)
@@ -1820,7 +1907,7 @@ Page {
                                                 property bool tooLong:ListItemData.size!==undefined && ListItemData.size.height/ListItemData.size.width>1.25
                                                 
                                                 visible: !noDownload
-                                                imageSource: ListItemData.localImagePath ? ListItemData.localImagePath:""
+                                                imageSource: ListItemData.thumbImagePath ? ListItemData.thumbImagePath : (ListItemData.localImagePath ? ListItemData.localImagePath : "")
                                                 horizontalAlignment: HorizontalAlignment.Fill
                                                 verticalAlignment: VerticalAlignment.Fill
                                                 scalingMethod: noDownload ? undefined : tooLong ? 1:0                                   
@@ -2147,7 +2234,7 @@ Page {
                                                 }
                                                                                    
                                                 ImageView {
-                                                    visible: (ListItemData.localImagePath === undefined || ListItemData.localImagePath === "" && !ListItemData.isDownloading)
+                                                    visible: (!ListItemData.localImagePath || ListItemData.localImagePath === "") && !ListItemData.isDownloading
                                                     imageSource: "asset:///images/download.png"
                                                     preferredWidth: ui.du(8.0)
                                                     minWidth:ui.du(8.0)
@@ -3812,6 +3899,9 @@ Page {
             } else {
                 listView.scrollToItem([ foundIndex ], ScrollAnimation.Default);
             }
+        }
+        if (!chatPage.isSearchMode) {
+            chatPage.targetMessageID = "";
         }
     }
     

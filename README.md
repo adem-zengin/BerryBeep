@@ -2,6 +2,9 @@
 
 **BerryBeep** is a native, unofficial **Beeper** client for BlackBerry 10 devices. It connects directly to your Beeper account over Matrix with full end-to-end encryption (Olm/Megolm) and brings all your messaging networks into a native Cascades experience — no PC bridge or self-hosted server required.
 
+> [!NOTE]
+> **Disclaimer:** BerryBeep is an independent, unofficial open-source project and is not affiliated with, endorsed by, or supported by Beeper, Automattic, Matrix.org, or BlackBerry. All product names, logos, and trademarks are the property of their respective owners. Use at your own discretion.
+
 ## 📱 Screenshots
 
 <table>
