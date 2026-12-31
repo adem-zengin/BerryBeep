@@ -798,6 +798,8 @@ Database::Database(QObject *parent) : QObject(parent)
     connect(m_matrixSync, SIGNAL(reactionSent(QString,QString)), this, SIGNAL(reactionSentSuccessfully(QString,QString)));
     connect(m_matrixSync, SIGNAL(messageDeleted(QString)), this, SIGNAL(messageDeletedSuccessfully(QString)));
     connect(m_matrixSync, SIGNAL(messageEdited(QString)), this, SIGNAL(messageEditedSuccessfully(QString)));
+    connect(m_matrixSync, SIGNAL(incomingNotification(QString,QString,QString,QString,QString)),
+            this, SLOT(sendNotificationToService(QString,QString,QString,QString,QString)));
 
     connect(this, SIGNAL(imageDownloaded(QString,QString)), this, SLOT(onForwardMediaDownloaded(QString,QString)));
     connect(this, SIGNAL(downloadFailed(QString,QString)), this, SLOT(onForwardMediaDownloadFailed(QString,QString)));

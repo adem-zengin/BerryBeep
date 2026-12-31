@@ -281,11 +281,14 @@ TabbedPane {
         tabbedPane.pendingSharePayload = null;
     }
     
-    function checkUpdate(updateRequired,latestVersion, releaseNotes){
-        console.log("latestVersion:"+latestVersion);
-        if (updateRequired){
-            updateDialog.body=updateDialog.body+"\n"+formatToPlainText(releaseNotes);
-            updateDialog.show();         
+    function checkUpdate(updateRequired, latestVersion, releaseNotes){
+        console.log("latestVersion:" + latestVersion);
+        if (updateRequired && !app.selfUpdating){
+            var notes = formatToPlainText(releaseNotes);
+            updateDialog.body = "A newer version (" + latestVersion + ") is available!"
+                + (notes !== "" ? ("\n\n" + notes) : "")
+                + "\n\nThe app will close automatically during installation. Please reopen BerryBeep manually once finished.";
+            updateDialog.show();
         }
     }
     
@@ -652,10 +655,18 @@ TabbedPane {
         },
         SystemDialog {
             id: updateDialog
-            title: "Update Notice"
+            title: "Update Available"
             body: "A newer version is available!"
-            confirmButton.label: "OK"
-            cancelButton.label: ""            
+            confirmButton.label: "Update"
+            cancelButton.label: "Later"
+            onFinished: {
+                if (result == SystemUiResult.ConfirmButtonSelection) {
+                    if (navPane) {
+                        navPane.push(aboutPage.createObject());
+                    }
+                    app.startSelfUpdate();
+                }
+            }
         },SystemToast {
             id: setToast
             body: ""

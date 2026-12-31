@@ -199,6 +199,13 @@ private slots:
     void onForwardMediaDownloadFailed(const QString &messageId, const QString &errorMsg);
     void onMatrixSyncError(const QString &error);
     void onMatrixMessageSent(const QString &pendingMsgId, const QString &matrixEventId);
+    void sendNotificationToService(
+            const QString &accountID,
+            const QString &chatID,
+            const QString &senderName,
+            const QString &msgType,
+            const QString &text
+        );
     void onChatMarkedRead();
     void onChatMarkedUnread();
     void startSyncLoop();
@@ -277,14 +284,6 @@ private:
     QNetworkConfigurationManager* m_netConfManager;
     QString m_lastSyncTimestamp;
     QString m_nextCursor;
-
-    void sendNotificationToService(
-            const QString &accountID,
-            const QString &chatID,
-            const QString &senderName,
-            const QString &msgType,
-            const QString &text
-        );
     int m_searchRequestId;
     QSet<QString> m_downloadingAvatars;
     QList<QPair<QString, QString> > m_avatarDownloadQueue;

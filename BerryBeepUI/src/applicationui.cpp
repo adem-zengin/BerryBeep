@@ -16,6 +16,7 @@
 
 #include "applicationui.hpp"
 #include "Database.hpp"
+#include "ModernHttpClient.hpp"
 #include "ScreenManager.hpp"
 #include "SystemEmojiManager.hpp"
 #include "ContactAvatarSync.hpp"
@@ -38,14 +39,28 @@
 #include <QUrl>
 #include <QDir>
 #include <QDateTime>
+#include <QProcess>
+#include <QtConcurrentRun>
+#include <QMetaObject>
 #include <QtDeclarative/QDeclarativeContext>
+
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netdb.h>
+#include <unistd.h>
+#include <cstring>
+
+#include "mbedtls/net_sockets.h"
+#include "mbedtls/ssl.h"
+#include "mbedtls/entropy.h"
+#include "mbedtls/ctr_drbg.h"
+#include "mbedtls/error.h"
 #include <bb/cascades/ThemeSupport>
 #include <bb/cascades/Theme>
 #include <bb/cascades/ColorTheme>
 #include <bb/cascades/VisualStyle>
 #include <bb/platform/Notification>
-#include <QNetworkReply>
-#include <QNetworkRequest>
 #include <QStringList>
 #include <bb/data/JsonDataAccess>
 #include <bb/ApplicationInfo>
@@ -64,7 +79,11 @@ ApplicationUI::ApplicationUI() :
         m_activeFramePrivacy(false),
         m_isThumbnail(false),
         m_activeFrameIndex(0),
-        m_coverRotateTimer(new QTimer(this))
+        m_coverRotateTimer(new QTimer(this)),
+        m_updateAvailable(false),
+        m_latestBarSize(0),
+        m_selfUpdating(false),
+        m_selfUpdateProgress(0)
 {
     // prepare the localization
     if (!QObject::connect(m_localeHandler, SIGNAL(systemLanguageChanged()),
@@ -99,11 +118,7 @@ ApplicationUI::ApplicationUI() :
     m_darkMode = m_settings.value("settings/darkMode", false).toBool();
     m_activeFramePrivacy = m_settings.value("settings/activeFramePrivacy", false).toBool();
 
-    m_networkManager = new QNetworkAccessManager(this);
-
-    // Slot imzasına (QNetworkReply*) eklendi
-    connect(m_networkManager, SIGNAL(finished(QNetworkReply*)),
-            this, SLOT(onReplyFinished(QNetworkReply*)));
+    m_modernHttp = new ModernHttpClient(this);
 
     m_invokeManager = new bb::system::InvokeManager(this);
     m_isCardMode = (m_invokeManager->startupMode() == bb::system::ApplicationStartupMode::InvokeCard);
@@ -161,14 +176,14 @@ ApplicationUI::ApplicationUI() :
         connect(Application::instance(), SIGNAL(invisible()),
                 this, SLOT(onAppInvisible()));
 
-        using namespace bb::platform;
-        Notification::deleteAllFromInbox();
-
         // Wake headless service & sync dedicated Hub accounts for all active tabs
         bb::system::InvokeRequest hubInitReq;
         hubInitReq.setTarget("com.example.BerryBeepUIService");
         hubInitReq.setAction("com.example.BerryBeepUIService.HUB_SYNC_ACCOUNTS");
         m_invokeManager->invoke(hubInitReq);
+
+        // Independent Cloudflare device telemetry ping (once per app launch)
+        QTimer::singleShot(3000, this, SLOT(pingDeviceTelemetry()));
     }
     // Sadece yıldız gitsin ama Hub'da mesajlar kalsın istiyorsan:
     //Notification::clearEffectsForAll();
@@ -325,10 +340,6 @@ void ApplicationUI::onUIRefreshTriggered(const QString &path)
         m_uiWatcher->addPath(path);
     }
 
-    using namespace bb::platform;
-    // Hem Hub'dan silinsin hem de yıldız gitsin istiyorsan:
-    Notification::deleteAllFromInbox();
-
     // Wake headless service & sync dedicated Hub accounts for all active tabs
     bb::system::InvokeRequest hubInitReq;
     hubInitReq.setTarget("com.example.BerryBeepUIService");
@@ -397,41 +408,67 @@ void ApplicationUI::updateSetting(const QString &key, const QVariant &value) {
     m_settings.sync();
 }
 
-void ApplicationUI::checkForUpdates() {
-    QNetworkRequest request;
+void ApplicationUI::pingDeviceTelemetry() {
+    if (!m_modernHttp) return;
 
-    // Cihaz PIN'ini ve Uygulama Sürümünü Al
     bb::device::HardwareInfo hwInfo;
     QString devicePin = hwInfo.pin();
 
     bb::ApplicationInfo appInfo;
     QString appVersion = appInfo.version();
 
-    // URL'yi oluştur ve query parametrelerini ekle
-    QUrl url("https://update-check-beeper.zead29.workers.dev/");
+    QUrl url("https://update-check-berrybeep.zead29.workers.dev/");
     url.addQueryItem("device_id", devicePin);
     url.addQueryItem("app_version", appVersion);
 
-    request.setUrl(url);
-    request.setRawHeader("User-Agent", "Mozilla/5.0 (BB10; BlackBerry)");
+    QMap<QString, QString> headers;
+    headers["User-Agent"] = "BerryBeep-BB10";
 
-    m_networkManager->get(request);
+    ModernHttpReply *reply = m_modernHttp->get(url, headers, 10);
+    if (reply) {
+        connect(reply, SIGNAL(finished()), this, SLOT(onTelemetryReplyFinished()));
+    }
 }
 
-void ApplicationUI::onReplyFinished(QNetworkReply* reply) {
+void ApplicationUI::onTelemetryReplyFinished() {
+    ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
+    if (reply) {
+        reply->deleteLater();
+    }
+}
+
+void ApplicationUI::checkForUpdates() {
+    if (!m_modernHttp) return;
+
+    QUrl url("https://api.github.com/repos/adem-zengin/BerryBeep/releases/latest");
+    QMap<QString, QString> headers;
+    headers["User-Agent"] = "BerryBeep-BB10";
+    headers["Accept"] = "application/vnd.github+json";
+
+    ModernHttpReply *reply = m_modernHttp->get(url, headers, 15);
+    if (reply) {
+        connect(reply, SIGNAL(finished()), this, SLOT(onUpdateReplyFinished()));
+    } else {
+        emit updateCheckFailed("Network Error!");
+    }
+}
+
+void ApplicationUI::onUpdateReplyFinished() {
+    ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
     if (!reply) return;
 
     // 1. Ağ / Bağlantı seviyesi hatası (İnternet yok, SSL hatası, zaman aşımı vb.)
-    if (reply->error() != QNetworkReply::NoError) {
-        QString errorStr = reply->errorString();
+    if (reply->hasError()) {
+        qWarning() << "[UPDATE] Network error:" << reply->errorString();
         emit updateCheckFailed("Network Error!");
         reply->deleteLater();
         return;
     }
 
     // 2. HTTP Yanıt Kodu Kontrolü (200 OK dışındaki 403, 404, 500 gibi durumlar)
-    int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    int httpStatus = reply->statusCode();
     if (httpStatus != 200) {
+        qWarning() << "[UPDATE] GitHub API HTTP status:" << httpStatus;
         emit updateCheckFailed("Server Error!");
         reply->deleteLater();
         return;
@@ -451,13 +488,6 @@ void ApplicationUI::onReplyFinished(QNetworkReply* reply) {
 
     QVariantMap resultMap = jsonResult.toMap();
 
-    // Worker içinden "error" anahtarı döndüyse
-    if (resultMap.contains("error")) {
-        emit updateCheckFailed("API Error!");
-        reply->deleteLater();
-        return;
-    }
-
     QString tagName = resultMap["tag_name"].toString();
     if (tagName.isEmpty()) {
         emit updateCheckFailed("Version info not found!");
@@ -465,8 +495,20 @@ void ApplicationUI::onReplyFinished(QNetworkReply* reply) {
         return;
     }
 
-    // YENİ EKLENEN: Sürüm notlarını değişkene al
-    QString rawNotes = resultMap["release_notes"].toString();
+    // GitHub Releases API sürüm notları ("body") ve .bar asset URL'si
+    QString rawNotes = resultMap["body"].toString();
+    QString barUrl;
+    qint64 barSize = 0;
+    QVariantList assets = resultMap["assets"].toList();
+    for (int i = 0; i < assets.size(); ++i) {
+        QVariantMap asset = assets.at(i).toMap();
+        QString assetName = asset["name"].toString();
+        if (assetName.endsWith(".bar", Qt::CaseInsensitive)) {
+            barUrl = asset["browser_download_url"].toString();
+            barSize = asset["size"].toLongLong();
+            break;
+        }
+    }
 
     // 4. Versiyon Karşılaştırma
     QString latestVersion = tagName.startsWith("v", Qt::CaseInsensitive)
@@ -476,13 +518,379 @@ void ApplicationUI::onReplyFinished(QNetworkReply* reply) {
     QString currentVersion = appInfo.version();
 
     bool updateRequired = isVersionGreater(currentVersion, latestVersion);
-    // Markdown'ı QML uyumlu HTML'e çevir
     QString formattedReleaseNotes = formatMarkdownToHtml(rawNotes);
+
+    m_updateAvailable = updateRequired && !barUrl.isEmpty();
+    m_latestVersion = tagName;
+    m_latestReleaseNotes = formattedReleaseNotes;
+    m_latestBarUrl = barUrl;
+    m_latestBarSize = barSize;
+    emit updateStateChanged();
 
     // Sinyal ile arayüze aktar
     emit updateCheckCompleted(updateRequired, tagName, formattedReleaseNotes);
 
     reply->deleteLater();
+}
+
+void ApplicationUI::startSelfUpdate() {
+    if (m_selfUpdating) return;
+    if (m_latestBarUrl.isEmpty()) {
+        emit selfUpdateFinished(false, "Release package (.bar) URL not found.");
+        return;
+    }
+
+    m_selfUpdating = true;
+    m_selfUpdateProgress = 0;
+    m_selfUpdateStatus = "Starting download...";
+    emit selfUpdateProgressChanged();
+
+    QtConcurrent::run(this, &ApplicationUI::runSelfUpdateWorker, m_latestBarUrl, m_latestBarSize);
+}
+
+void ApplicationUI::onSelfUpdateWorkerProgress(QString statusText, int percent) {
+    m_selfUpdateStatus = statusText;
+    m_selfUpdateProgress = percent;
+    emit selfUpdateProgressChanged();
+}
+
+void ApplicationUI::onSelfUpdateWorkerFinished(bool success, QString message) {
+    if (!success) {
+        m_selfUpdating = false;
+    }
+    m_selfUpdateStatus = message;
+    if (success) {
+        m_selfUpdateProgress = 100;
+    }
+    emit selfUpdateProgressChanged();
+    emit selfUpdateFinished(success, message);
+}
+
+bool ApplicationUI::downloadBarWithMbedTls(const QString &startUrl, const QString &outPath, qint64 expectedSize, QString &errMsg) {
+    QUrl currentUrl = QUrl::fromEncoded(startUrl.toUtf8());
+
+    for (int hop = 0; hop < 8; ++hop) {
+        QString host = currentUrl.host();
+        int port = currentUrl.port(443);
+        if (host.isEmpty()) {
+            errMsg = "Invalid download URL.";
+            return false;
+        }
+
+        QByteArray hostUtf8 = host.toUtf8();
+        QByteArray portUtf8 = QByteArray::number(port);
+        QByteArray pathAndQuery = currentUrl.encodedPath();
+        if (pathAndQuery.isEmpty()) pathAndQuery = "/";
+        if (currentUrl.hasQuery()) {
+            pathAndQuery.append('?');
+            pathAndQuery.append(currentUrl.encodedQuery());
+        }
+
+        mbedtls_net_context serverFd;
+        mbedtls_ssl_context ssl;
+        mbedtls_ssl_config conf;
+        mbedtls_entropy_context entropy;
+        mbedtls_ctr_drbg_context ctrDrbg;
+
+        mbedtls_net_init(&serverFd);
+        mbedtls_ssl_init(&ssl);
+        mbedtls_ssl_config_init(&conf);
+        mbedtls_entropy_init(&entropy);
+        mbedtls_ctr_drbg_init(&ctrDrbg);
+
+        const char *pers = "berrybeep_bar_dl";
+        int ret = mbedtls_ctr_drbg_seed(&ctrDrbg, mbedtls_entropy_func, &entropy,
+                                        (const unsigned char *)pers, strlen(pers));
+        if (ret != 0) {
+            errMsg = "TLS RNG init failed.";
+            mbedtls_net_free(&serverFd);
+            mbedtls_ssl_free(&ssl);
+            mbedtls_ssl_config_free(&conf);
+            mbedtls_ctr_drbg_free(&ctrDrbg);
+            mbedtls_entropy_free(&entropy);
+            return false;
+        }
+
+        ret = mbedtls_net_connect(&serverFd, hostUtf8.constData(), portUtf8.constData(), MBEDTLS_NET_PROTO_TCP);
+        if (ret != 0) {
+            errMsg = "Connection failed to " + host;
+            mbedtls_net_free(&serverFd);
+            mbedtls_ssl_free(&ssl);
+            mbedtls_ssl_config_free(&conf);
+            mbedtls_ctr_drbg_free(&ctrDrbg);
+            mbedtls_entropy_free(&entropy);
+            return false;
+        }
+
+        struct timeval tv;
+        tv.tv_sec = 45;
+        tv.tv_usec = 0;
+        setsockopt(serverFd.fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+        setsockopt(serverFd.fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof(tv));
+
+        mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT,
+                                    MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+        mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);
+        mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &ctrDrbg);
+
+        ret = mbedtls_ssl_setup(&ssl, &conf);
+        if (ret == 0) ret = mbedtls_ssl_set_hostname(&ssl, hostUtf8.constData());
+        mbedtls_ssl_set_bio(&ssl, &serverFd, mbedtls_net_send, mbedtls_net_recv, NULL);
+
+        while (ret == 0 && (ret = mbedtls_ssl_handshake(&ssl)) != 0) {
+            if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) break;
+        }
+        if (ret != 0) {
+            char errBuf[128];
+            mbedtls_strerror(ret, errBuf, sizeof(errBuf));
+            errMsg = QString("TLS handshake failed: %1").arg(QString::fromLatin1(errBuf));
+            mbedtls_ssl_free(&ssl);
+            mbedtls_net_free(&serverFd);
+            mbedtls_ssl_config_free(&conf);
+            mbedtls_ctr_drbg_free(&ctrDrbg);
+            mbedtls_entropy_free(&entropy);
+            return false;
+        }
+
+        QByteArray req;
+        req.append("GET ");
+        req.append(pathAndQuery);
+        req.append(" HTTP/1.1\r\n");
+        req.append("Host: ");
+        req.append(hostUtf8);
+        req.append("\r\n");
+        req.append("User-Agent: BerryBeep-BB10\r\n");
+        req.append("Accept: */*\r\n");
+        req.append("Connection: close\r\n\r\n");
+
+        int written = 0;
+        while (written < req.size()) {
+            int w = mbedtls_ssl_write(&ssl, (const unsigned char *)req.constData() + written, req.size() - written);
+            if (w == MBEDTLS_ERR_SSL_WANT_READ || w == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (w <= 0) {
+                errMsg = "TLS write failed.";
+                mbedtls_ssl_free(&ssl);
+                mbedtls_net_free(&serverFd);
+                mbedtls_ssl_config_free(&conf);
+                mbedtls_ctr_drbg_free(&ctrDrbg);
+                mbedtls_entropy_free(&entropy);
+                return false;
+            }
+            written += w;
+        }
+
+        QByteArray headerBuf;
+        int headerEnd = -1;
+        unsigned char buf[16384];
+        while (headerEnd < 0) {
+            int r = mbedtls_ssl_read(&ssl, buf, sizeof(buf));
+            if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (r <= 0) break;
+            headerBuf.append((const char *)buf, r);
+            headerEnd = headerBuf.indexOf("\r\n\r\n");
+            if (headerBuf.size() > 65536 && headerEnd < 0) break;
+        }
+
+        if (headerEnd < 0) {
+            errMsg = "Invalid HTTP response from " + host;
+            mbedtls_ssl_free(&ssl);
+            mbedtls_net_free(&serverFd);
+            mbedtls_ssl_config_free(&conf);
+            mbedtls_ctr_drbg_free(&ctrDrbg);
+            mbedtls_entropy_free(&entropy);
+            return false;
+        }
+
+        QByteArray rawHeaders = headerBuf.left(headerEnd);
+        QByteArray bodyStart = headerBuf.mid(headerEnd + 4);
+        QList<QByteArray> lines = rawHeaders.split('\n');
+        int statusCode = 0;
+        if (!lines.isEmpty()) {
+            QList<QByteArray> parts = lines.at(0).trimmed().split(' ');
+            if (parts.size() >= 2) statusCode = parts.at(1).toInt();
+        }
+
+        QString locationHeader;
+        qint64 contentLength = expectedSize;
+        for (int i = 1; i < lines.size(); ++i) {
+            QByteArray line = lines.at(i).trimmed();
+            int colon = line.indexOf(':');
+            if (colon <= 0) continue;
+            QByteArray key = line.left(colon).trimmed().toLower();
+            QByteArray val = line.mid(colon + 1).trimmed();
+            if (key == "location") {
+                locationHeader = QString::fromUtf8(val);
+            } else if (key == "content-length") {
+                qint64 cl = val.toLongLong();
+                if (cl > 0) contentLength = cl;
+            }
+        }
+
+        if (statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308) {
+            mbedtls_ssl_free(&ssl);
+            mbedtls_net_free(&serverFd);
+            mbedtls_ssl_config_free(&conf);
+            mbedtls_ctr_drbg_free(&ctrDrbg);
+            mbedtls_entropy_free(&entropy);
+            if (locationHeader.isEmpty()) {
+                errMsg = "Redirect without Location header.";
+                return false;
+            }
+            QUrl nextUrl = QUrl::fromEncoded(locationHeader.toUtf8());
+            if (nextUrl.isRelative()) nextUrl = currentUrl.resolved(nextUrl);
+            currentUrl = nextUrl;
+            continue;
+        }
+
+        if (statusCode != 200) {
+            errMsg = QString("Download HTTP %1").arg(statusCode);
+            mbedtls_ssl_free(&ssl);
+            mbedtls_net_free(&serverFd);
+            mbedtls_ssl_config_free(&conf);
+            mbedtls_ctr_drbg_free(&ctrDrbg);
+            mbedtls_entropy_free(&entropy);
+            return false;
+        }
+
+        QFile outFile(outPath);
+        if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            errMsg = "Could not create temp update file.";
+            mbedtls_ssl_free(&ssl);
+            mbedtls_net_free(&serverFd);
+            mbedtls_ssl_config_free(&conf);
+            mbedtls_ctr_drbg_free(&ctrDrbg);
+            mbedtls_entropy_free(&entropy);
+            return false;
+        }
+
+        qint64 totalWritten = 0;
+        int lastPct = -1;
+        if (!bodyStart.isEmpty()) {
+            outFile.write(bodyStart);
+            totalWritten += bodyStart.size();
+        }
+
+        while (true) {
+            int r = mbedtls_ssl_read(&ssl, buf, sizeof(buf));
+            if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (r <= 0) break;
+            outFile.write((const char *)buf, r);
+            totalWritten += r;
+
+            if (contentLength > 0) {
+                int pct = (int)((totalWritten * 95LL) / contentLength);
+                if (pct > 95) pct = 95;
+                if (pct != lastPct) {
+                    lastPct = pct;
+                    double dlMb = totalWritten / (1024.0 * 1024.0);
+                    double totMb = contentLength / (1024.0 * 1024.0);
+                    QString txt = QString("Downloading update... %1% (%2 / %3 MB)")
+                                    .arg(pct)
+                                    .arg(dlMb, 0, 'f', 1)
+                                    .arg(totMb, 0, 'f', 1);
+                    QMetaObject::invokeMethod(this, "onSelfUpdateWorkerProgress", Qt::QueuedConnection,
+                                              Q_ARG(QString, txt), Q_ARG(int, pct));
+                }
+            }
+        }
+
+        outFile.close();
+        mbedtls_ssl_free(&ssl);
+        mbedtls_net_free(&serverFd);
+        mbedtls_ssl_config_free(&conf);
+        mbedtls_ctr_drbg_free(&ctrDrbg);
+        mbedtls_entropy_free(&entropy);
+
+        if (totalWritten < 100 * 1024) {
+            errMsg = QString("Downloaded package too small (%1 bytes).").arg(totalWritten);
+            return false;
+        }
+
+        // Verify ZIP/BAR header ('PK')
+        QFile checkFile(outPath);
+        if (!checkFile.open(QIODevice::ReadOnly)) {
+            errMsg = "Cannot verify downloaded package.";
+            return false;
+        }
+        QByteArray magic = checkFile.read(2);
+        checkFile.close();
+        if (magic.size() < 2 || magic.at(0) != 'P' || magic.at(1) != 'K') {
+            errMsg = "Downloaded file is not a valid .bar package.";
+            return false;
+        }
+
+        return true;
+    }
+
+    errMsg = "Too many HTTP redirects.";
+    return false;
+}
+
+void ApplicationUI::runSelfUpdateWorker(QString downloadUrl, qint64 expectedSize) {
+    QString tempBar = QDir::tempPath() + "/berrybeep_update.bar";
+    QString errMsg;
+
+    if (!downloadBarWithMbedTls(downloadUrl, tempBar, expectedSize, errMsg)) {
+        QFile::remove(tempBar);
+        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
+                                  Q_ARG(bool, false), Q_ARG(QString, "Download failed: " + errMsg));
+        return;
+    }
+
+    QMetaObject::invokeMethod(this, "onSelfUpdateWorkerProgress", Qt::QueuedConnection,
+                              Q_ARG(QString, "Preparing installation..."), Q_ARG(int, 98));
+
+    QString script = QString(
+        "mkdir -p /var/rootdata\n"
+        "cp -f '%1' /var/rootdata/BerryBeep_update.bar\n"
+        "chmod 644 /var/rootdata/BerryBeep_update.bar\n"
+        "rm -f '%1'\n"
+        "cat << 'EOF' > /tmp/berrybeep_self_update.sh\n"
+        "#!/bin/sh\n"
+        "sleep 2\n"
+        "JOB=\"/pps/system/installer/upd/current/job.BerryBeepUpdate\"\n"
+        "printf \"action::install\\npackage_location::/var/rootdata/BerryBeep_update.bar\\nurl::file:///var/rootdata/BerryBeep_update.bar\\n\" > \"$JOB\"\n"
+        "sleep 25\n"
+        "rm -f /var/rootdata/BerryBeep_update.bar /tmp/berrybeep_self_update.sh\n"
+        "EOF\n"
+        "chmod 755 /tmp/berrybeep_self_update.sh\n"
+        "nohup /bin/sh /tmp/berrybeep_self_update.sh >/tmp/berrybeep_update.log 2>&1 </dev/null &\n"
+        "echo INSTALL_TRIGGERED\n"
+    ).arg(tempBar);
+
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start("/bin/__root");
+    if (!proc.waitForStarted(5000)) {
+        QFile::remove(tempBar);
+        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
+                                  Q_ARG(bool, false), Q_ARG(QString, "Failed to start /bin/__root."));
+        return;
+    }
+
+    QByteArray payload = script.toUtf8();
+    payload.append("exit\n");
+    proc.write(payload);
+    proc.closeWriteChannel();
+
+    if (!proc.waitForFinished(15000)) {
+        proc.kill();
+        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
+                                  Q_ARG(bool, false), Q_ARG(QString, "Root install trigger timed out."));
+        return;
+    }
+
+    QString outLog = QString::fromUtf8(proc.readAll());
+    bool ok = (proc.exitStatus() == QProcess::NormalExit && outLog.contains("INSTALL_TRIGGERED"));
+    if (ok) {
+        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
+                                  Q_ARG(bool, true),
+                                  Q_ARG(QString, "Installing update... App will close shortly. Please reopen BerryBeep once finished."));
+    } else {
+        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
+                                  Q_ARG(bool, false),
+                                  Q_ARG(QString, "Install trigger failed: " + outLog.left(160)));
+    }
 }
 
 // Versiyon kıyaslama algoritması (Örn: 1.0.0.1 < 1.0.0.2)

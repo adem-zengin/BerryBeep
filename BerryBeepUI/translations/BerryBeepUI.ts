@@ -4,12 +4,12 @@
 <context>
     <name>Database</name>
     <message>
-        <location filename="../src/Database.cpp" line="2414"/>
+        <location filename="../src/Database.cpp" line="2416"/>
         <source>Today</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/Database.cpp" line="2416"/>
+        <location filename="../src/Database.cpp" line="2418"/>
         <source>Yesterday</source>
         <translation type="unfinished"></translation>
     </message>
@@ -17,7 +17,7 @@
 <context>
     <name>about</name>
     <message>
-        <location filename="../assets/about.qml" line="119"/>
+        <location filename="../assets/about.qml" line="138"/>
         <source>Report Bugs</source>
         <translation type="unfinished"></translation>
     </message>

@@ -20,7 +20,6 @@
 #include <QObject>
 #include <QFileSystemWatcher>
 #include <QSettings>
-#include <QNetworkAccessManager>
 
 namespace bb {
     namespace cascades {
@@ -35,6 +34,7 @@ namespace bb {
 
 class QTranslator;
 class QTimer;
+class ModernHttpClient;
 
 /*!
  * @brief Application UI object
@@ -51,6 +51,12 @@ class ApplicationUI: public QObject
     Q_PROPERTY(bool isThumbnail READ isThumbnail NOTIFY isThumbnailChanged)
     Q_PROPERTY(QVariantMap activeFrameData READ activeFrameData NOTIFY activeFrameDataChanged)
     Q_PROPERTY(int activeFrameIndex READ activeFrameIndex NOTIFY activeFrameIndexChanged)
+    Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY updateStateChanged)
+    Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateStateChanged)
+    Q_PROPERTY(QString latestReleaseNotes READ latestReleaseNotes NOTIFY updateStateChanged)
+    Q_PROPERTY(bool selfUpdating READ selfUpdating NOTIFY selfUpdateProgressChanged)
+    Q_PROPERTY(int selfUpdateProgress READ selfUpdateProgress NOTIFY selfUpdateProgressChanged)
+    Q_PROPERTY(QString selfUpdateStatus READ selfUpdateStatus NOTIFY selfUpdateProgressChanged)
     Q_PROPERTY(bool isClassic READ isClassic CONSTANT)
 
 public:
@@ -64,6 +70,13 @@ public:
     Q_INVOKABLE QVariant getSetting(const QString &key, const QVariant &defaultValue);
     Q_INVOKABLE void updateSetting(const QString &key, const QVariant &value);
     Q_INVOKABLE void checkForUpdates();
+    Q_INVOKABLE void startSelfUpdate();
+    bool updateAvailable() const { return m_updateAvailable; }
+    QString latestVersion() const { return m_latestVersion; }
+    QString latestReleaseNotes() const { return m_latestReleaseNotes; }
+    bool selfUpdating() const { return m_selfUpdating; }
+    int selfUpdateProgress() const { return m_selfUpdateProgress; }
+    QString selfUpdateStatus() const { return m_selfUpdateStatus; }
     Q_INVOKABLE void clearNewContent(const QString &accountId);
     Q_INVOKABLE bool hasNewContent(const QString &accountId) const;
     // Getter ve Setter metotları
@@ -99,6 +112,9 @@ signals:
     void dbUpdateTriggerChanged();
     void updateCheckCompleted(bool updateRequired, QString latestVersion, QString releaseNotes);
     void updateCheckFailed(QString errorMessage);
+    void updateStateChanged();
+    void selfUpdateProgressChanged();
+    void selfUpdateFinished(bool success, QString message);
     void disableTrackpadFocusChanged(bool disable);
     void darkModeChanged(bool dark);
     void activeFramePrivacyChanged(bool privacy);
@@ -113,7 +129,11 @@ signals:
 private slots:
     void onSystemLanguageChanged();
     void onUIRefreshTriggered(const QString &path);
-    void onReplyFinished(QNetworkReply* reply);
+    void onUpdateReplyFinished();
+    void pingDeviceTelemetry();
+    void onTelemetryReplyFinished();
+    void onSelfUpdateWorkerProgress(QString statusText, int percent);
+    void onSelfUpdateWorkerFinished(bool success, QString message);
     void onInvoked(const bb::system::InvokeRequest &request);
     void onCardPooled(const bb::system::CardDoneMessage &doneMessage);
     void onServiceCheckTimer();
@@ -129,9 +149,19 @@ private:
     int m_dbUpdateTrigger;
     bool m_isCardMode;
     QSettings m_settings;
-    QNetworkAccessManager* m_networkManager;
+    ModernHttpClient* m_modernHttp;
     bool isVersionGreater(const QString& current, const QString& latest);
     QString formatMarkdownToHtml(const QString& markdown);
+    void runSelfUpdateWorker(QString downloadUrl, qint64 expectedSize);
+    bool downloadBarWithMbedTls(const QString &startUrl, const QString &outPath, qint64 expectedSize, QString &errMsg);
+    bool m_updateAvailable;
+    QString m_latestVersion;
+    QString m_latestReleaseNotes;
+    QString m_latestBarUrl;
+    qint64 m_latestBarSize;
+    bool m_selfUpdating;
+    int m_selfUpdateProgress;
+    QString m_selfUpdateStatus;
     bool m_disableTrackpadFocus;
     bool m_darkMode;
     bool m_activeFramePrivacy;
