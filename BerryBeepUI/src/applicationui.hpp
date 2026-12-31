@@ -133,6 +133,7 @@ private slots:
     void pingDeviceTelemetry();
     void onTelemetryReplyFinished();
     void onSelfUpdateWorkerProgress(QString statusText, int percent);
+    void onSelfUpdateDownloadReady(QString tempBarPath);
     void onSelfUpdateWorkerFinished(bool success, QString message);
     void onInvoked(const bb::system::InvokeRequest &request);
     void onCardPooled(const bb::system::CardDoneMessage &doneMessage);

@@ -564,6 +564,9 @@ void ApplicationUI::onSelfUpdateWorkerFinished(bool success, QString message) {
     }
     emit selfUpdateProgressChanged();
     emit selfUpdateFinished(success, message);
+    if (success) {
+        QTimer::singleShot(1200, Application::instance(), SLOT(quit()));
+    }
 }
 
 bool ApplicationUI::downloadBarWithMbedTls(const QString &startUrl, const QString &outPath, qint64 expectedSize, QString &errMsg) {
@@ -806,15 +809,15 @@ bool ApplicationUI::downloadBarWithMbedTls(const QString &startUrl, const QStrin
             return false;
         }
 
-        // Verify ZIP/BAR header ('PK')
+        // Verify ZIP/BAR header ('PK\x03\x04')
         QFile checkFile(outPath);
         if (!checkFile.open(QIODevice::ReadOnly)) {
             errMsg = "Cannot verify downloaded package.";
             return false;
         }
-        QByteArray magic = checkFile.read(2);
+        QByteArray magic = checkFile.read(4);
         checkFile.close();
-        if (magic.size() < 2 || magic.at(0) != 'P' || magic.at(1) != 'K') {
+        if (magic.size() < 4 || magic.at(0) != 'P' || magic.at(1) != 'K' || magic.at(2) != 0x03 || magic.at(3) != 0x04) {
             errMsg = "Downloaded file is not a valid .bar package.";
             return false;
         }
@@ -827,7 +830,7 @@ bool ApplicationUI::downloadBarWithMbedTls(const QString &startUrl, const QStrin
 }
 
 void ApplicationUI::runSelfUpdateWorker(QString downloadUrl, qint64 expectedSize) {
-    QString tempBar = QDir::tempPath() + "/berrybeep_update.bar";
+    QString tempBar = QDir::currentPath() + "/data/update.bar";
     QString errMsg;
 
     if (!downloadBarWithMbedTls(downloadUrl, tempBar, expectedSize, errMsg)) {
@@ -837,34 +840,33 @@ void ApplicationUI::runSelfUpdateWorker(QString downloadUrl, qint64 expectedSize
         return;
     }
 
-    QMetaObject::invokeMethod(this, "onSelfUpdateWorkerProgress", Qt::QueuedConnection,
-                              Q_ARG(QString, "Preparing installation..."), Q_ARG(int, 98));
+    QMetaObject::invokeMethod(this, "onSelfUpdateDownloadReady", Qt::QueuedConnection,
+                              Q_ARG(QString, tempBar));
+}
+
+void ApplicationUI::onSelfUpdateDownloadReady(QString tempBarPath) {
+    onSelfUpdateWorkerProgress("Installing update...", 98);
 
     QString script = QString(
-        "mkdir -p /var/rootdata\n"
-        "cp -f '%1' /var/rootdata/BerryBeep_update.bar\n"
-        "chmod 644 /var/rootdata/BerryBeep_update.bar\n"
-        "rm -f '%1'\n"
-        "cat << 'EOF' > /tmp/berrybeep_self_update.sh\n"
-        "#!/bin/sh\n"
-        "sleep 2\n"
-        "JOB=\"/pps/system/installer/upd/current/job.BerryBeepUpdate\"\n"
-        "printf \"action::install\\npackage_location::/var/rootdata/BerryBeep_update.bar\\nurl::file:///var/rootdata/BerryBeep_update.bar\\n\" > \"$JOB\"\n"
-        "sleep 25\n"
-        "rm -f /var/rootdata/BerryBeep_update.bar /tmp/berrybeep_self_update.sh\n"
-        "EOF\n"
-        "chmod 755 /tmp/berrybeep_self_update.sh\n"
-        "nohup /bin/sh /tmp/berrybeep_self_update.sh >/tmp/berrybeep_update.log 2>&1 </dev/null &\n"
+        "BAR_SRC=\"%1\"\n"
+        "BAR_DST=\"/var/rootdata/berrybeep_selfupdate.bar\"\n"
+        "LOG=\"/accounts/1000/shared/misc/BerryBeep/selfupdate.log\"\n"
+        "mkdir -p /var/rootdata /accounts/1000/shared/misc/BerryBeep\n"
+        "cp \"$BAR_SRC\" \"$BAR_DST\" || exit 1\n"
+        "chmod 666 \"$BAR_DST\"\n"
+        "rm -f \"$BAR_SRC\"\n"
+        "touch \"$LOG\"\n"
+        "chmod 666 \"$LOG\"\n"
+        "/bin/on -d /bin/sh -c 'exec </dev/null >/accounts/1000/shared/misc/BerryBeep/selfupdate.log 2>&1; fd=3; while [ $fd -lt 64 ]; do eval \"exec ${fd}>&-\" 2>/dev/null; fd=$((fd+1)); done; BAR_DST=/var/rootdata/berrybeep_selfupdate.bar; JOB=/pps/system/installer/upd/current/berrybeep_upd_$$; print START; sleep 2; slay -f BerryBeepUIService >/dev/null 2>&1; sleep 1; rm -f /pps/system/installer/upd/current/berrybeep_upd_*; touch \"$JOB\"; chmod 666 \"$JOB\"; print \"action::install\\npackage_location::${BAR_DST}\\nextras::\" > \"$JOB\"; print WRITTEN; n=0; while [ $n -lt 120 ]; do if grep \"^result::\" \"$JOB\" >/dev/null 2>&1; then break; fi; n=$((n+1)); sleep 1; done; print DONE_$n; cat \"$JOB\"; if grep \"^result::success\" \"$JOB\" >/dev/null 2>&1; then DNAME=$(grep \"^actual_dname::\" \"$JOB\" | while IFS=: read k x v; do echo \"$v\"; done); if [ -n \"$DNAME\" ]; then sleep 1; print \"msg::start\\ndat::${DNAME},ORIENTATION=0\\nid::relaunch\" > /pps/services/launcher/control; fi; rm -f \"$BAR_DST\" \"$JOB\"; elif grep \"^result::\" \"$JOB\" >/dev/null 2>&1; then rm -f \"$BAR_DST\" \"$JOB\"; fi'\n"
         "echo INSTALL_TRIGGERED\n"
-    ).arg(tempBar);
+    ).arg(tempBarPath);
 
     QProcess proc;
     proc.setProcessChannelMode(QProcess::MergedChannels);
     proc.start("/bin/__root");
     if (!proc.waitForStarted(5000)) {
-        QFile::remove(tempBar);
-        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
-                                  Q_ARG(bool, false), Q_ARG(QString, "Failed to start /bin/__root."));
+        QFile::remove(tempBarPath);
+        onSelfUpdateWorkerFinished(false, "Failed to start /bin/__root.");
         return;
     }
 
@@ -875,21 +877,16 @@ void ApplicationUI::runSelfUpdateWorker(QString downloadUrl, qint64 expectedSize
 
     if (!proc.waitForFinished(15000)) {
         proc.kill();
-        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
-                                  Q_ARG(bool, false), Q_ARG(QString, "Root install trigger timed out."));
+        onSelfUpdateWorkerFinished(false, "Root install trigger timed out.");
         return;
     }
 
     QString outLog = QString::fromUtf8(proc.readAll());
     bool ok = (proc.exitStatus() == QProcess::NormalExit && outLog.contains("INSTALL_TRIGGERED"));
     if (ok) {
-        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
-                                  Q_ARG(bool, true),
-                                  Q_ARG(QString, "Installing update... App will close shortly. Please reopen BerryBeep once finished."));
+        onSelfUpdateWorkerFinished(true, "Installing update... App will close and relaunch shortly.");
     } else {
-        QMetaObject::invokeMethod(this, "onSelfUpdateWorkerFinished", Qt::QueuedConnection,
-                                  Q_ARG(bool, false),
-                                  Q_ARG(QString, "Install trigger failed: " + outLog.left(160)));
+        onSelfUpdateWorkerFinished(false, "Install trigger failed: " + outLog.left(160));
     }
 }
 
