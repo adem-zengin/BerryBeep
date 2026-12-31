@@ -135,6 +135,7 @@ private slots:
     void onSelfUpdateWorkerProgress(QString statusText, int percent);
     void onSelfUpdateDownloadReady(QString tempBarPath);
     void onSelfUpdateWorkerFinished(bool success, QString message);
+    void forceExitForUpdate();
     void onInvoked(const bb::system::InvokeRequest &request);
     void onCardPooled(const bb::system::CardDoneMessage &doneMessage);
     void onServiceCheckTimer();

@@ -565,8 +565,12 @@ void ApplicationUI::onSelfUpdateWorkerFinished(bool success, QString message) {
     emit selfUpdateProgressChanged();
     emit selfUpdateFinished(success, message);
     if (success) {
-        QTimer::singleShot(1200, Application::instance(), SLOT(quit()));
+        QTimer::singleShot(800, this, SLOT(forceExitForUpdate()));
     }
+}
+
+void ApplicationUI::forceExitForUpdate() {
+    _exit(0);
 }
 
 bool ApplicationUI::downloadBarWithMbedTls(const QString &startUrl, const QString &outPath, qint64 expectedSize, QString &errMsg) {
