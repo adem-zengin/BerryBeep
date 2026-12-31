@@ -915,8 +915,19 @@ bool ApplicationUI::isVersionGreater(const QString& current, const QString& late
 QString ApplicationUI::formatMarkdownToHtml(const QString& markdown) {
     QString text = markdown;
 
-    // 1. Windows satır sonlarını (\r\n) Unix formatına (\n) çevir
+    // 0. UTF-8 BOM temizle ve satır sonlarını standardize et
+    if (text.startsWith(QChar(0xFEFF))) {
+        text.remove(0, 1);
+    }
     text.replace("\r\n", "\n");
+    text.replace("\r", "\n");
+    text = text.trimmed();
+    if (text.isEmpty()) return "";
+
+    // 1. Ham HTML özel karakterlerini kaçır (aksi halde bare '&' BB10 HTML parser'ını bozar)
+    text.replace("&", "&amp;");
+    text.replace("<", "&lt;");
+    text.replace(">", "&gt;");
 
     // 2. Markdown Link Dönüştürme: [Title](URL) -> <a href="URL">Title</a>
     QRegExp linkRx("\\[([^\\]]+)\\]\\(([^)]+)\\)");
@@ -924,7 +935,7 @@ QString ApplicationUI::formatMarkdownToHtml(const QString& markdown) {
 
     // 3. Kalın Metin Dönüştürme: **text** -> <b>text</b>
     QRegExp boldRx("\\*\\*(.*?)\\*\\*");
-    boldRx.setMinimal(true); // Açgözlü (greedy) eşleşmeyi önler
+    boldRx.setMinimal(true);
     text.replace(boldRx, "<b>\\1</b>");
 
     // 4. Satır satır Liste ve Başlık İşleme
@@ -933,13 +944,11 @@ QString ApplicationUI::formatMarkdownToHtml(const QString& markdown) {
 
     for (int i = 0; i < lines.size(); ++i) {
         QString line = lines.at(i).trimmed();
+        if (line.isEmpty()) continue;
 
-        // Liste maddeleri (- veya *) -> Maddeli Simge (&bull;)
         if (line.startsWith("- ") || line.startsWith("* ")) {
-            line = "&bull; " + line.mid(2);
-        }
-        // Başlıklar (# Header) -> Kalın Başlık
-        else if (line.startsWith("#")) {
+            line = QString::fromUtf8("\xE2\x80\xA2 ") + line.mid(2);
+        } else if (line.startsWith("#")) {
             int hashCount = 0;
             while (hashCount < line.length() && line.at(hashCount) == '#') {
                 hashCount++;
@@ -951,8 +960,8 @@ QString ApplicationUI::formatMarkdownToHtml(const QString& markdown) {
         formattedLines.append(line);
     }
 
-    // 5. Satırları HTML <br/> ile birleştir
-    return formattedLines.join("<br/>");
+    // 5. BB10 Cascades TextFormat.Html için <html> ile sar
+    return QString("<html>%1</html>").arg(formattedLines.join("<br/>"));
 }
 
 void ApplicationUI::clearNewContent(const QString &accountId)
