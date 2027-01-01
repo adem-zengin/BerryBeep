@@ -558,10 +558,17 @@ Page {
             loadMessages();
             return;
         }
-        // If newest message is already at the bottom (lastIndexInDb === 0) and DB only gained older history,
-        // avoid wiping/jumping the view; just ensure Load More button is present!
+        // If DB gained older history for this chat:
+        // - When the initial page wasn't full yet (e.g. only 1-3 messages from initial /sync before fetchRoomMessages arrived),
+        //   reload immediately so the full 25 messages appear without needing to exit and re-enter the chat!
+        // - When a full page is already displayed, avoid jumping the scroll position and just ensure Load More is shown.
         if (newMessages.length > existingRealCount && lastIndexInDb === 0) {
-            ensureLoadMoreButton();
+            if (existingRealCount < pageLimit) {
+                console.log("[CHAT-UI] Initial room history arrived (" + existingRealCount + " -> " + newMessages.length + "), reloading view.");
+                loadMessages();
+            } else {
+                ensureLoadMoreButton();
+            }
             return;
         }
         

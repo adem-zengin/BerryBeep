@@ -54,7 +54,7 @@ public:
     Q_INVOKABLE void openDocument(const QString &localPath);
     Q_INVOKABLE void markAllChatsAsRead(const QString &accountID);
     Q_INVOKABLE QVariantList getGroupsFromDb(const QString &searchQuery, const QString &accountID);
-    Q_INVOKABLE QString searchChatByPhone(const QString &searchTerm, const QString &accID);
+    Q_INVOKABLE QString searchChatByPhone(const QString &searchTerm, const QString &accID, const QString &contactName = QString());
     Q_INVOKABLE QVariantList getDeviceContacts(const QString &filter = "");
     Q_INVOKABLE QString exportContactToVcf(int contactId);
     Q_INVOKABLE QString getNetworkNameByAccountID(const QString &accountID);
@@ -185,13 +185,23 @@ private slots:
     void onOutgoingLinkPreviewImgDownloaded();
     void onOutgoingLinkPreviewImgUploaded();
     void onVoiceRecordTimerTick();
-    void onDownloadProgress(qint64 bytesReceived);
+    void onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal);
     void onCreateChatFinished(); // Asenkron ağ yanıtını yakalayan slot
     void onBridgeBotRoomCreated();
+    void sendPendingBridgeBotCommand();
     void onBridgeCommandSent();
     void pollBridgeBotReply();
     void onBridgeBotMessagesFetched();
     void onBridgeRoomJoined();
+    void onBridgeSearchBotRoomCreated();
+    void sendPendingBridgeSearchCommand();
+    void pollBridgeSearchReply();
+    void onBridgeSearchMessagesFetched();
+    void onWaGroupSyncRoomCreated();
+    void sendPendingWaGroupSyncCommand();
+    void pollWaGroupSyncReply();
+    void onWaGroupSyncMessagesFetched();
+    void continueInitialSyncAfterWaGroups();
     void onAssetUploadFinished();
     void onSendReactionFinished();
     void onRemoveReactionFinished();
@@ -228,6 +238,7 @@ private slots:
     void onAvatarDownloaded();
     void processNextAutoDownload();
     void onContactsFetched();
+    void onContactAvatarUrlFetched();
     void onSelfAvatarFetched();
 
 private:
@@ -325,6 +336,7 @@ private:
         QString identifier;
         QString avatar;
         QString commandUsed;
+        QString pendingMsgId;
         qint64 sentTimestampMs;
         int pollCount;
         bool retriedWithPm;
@@ -334,10 +346,61 @@ private:
     };
     PendingBridgeChat m_pendingBridgeChat;
     QTimer *m_bridgePollTimer;
+
+    struct PendingBridgeSearch {
+        int requestId;
+        QString accountID;
+        QString botUserId;
+        QString botRoomId;
+        QString query;
+        QString commandUsed;
+        QString pendingMsgId;
+        qint64 sentTimestampMs;
+        int pollCount;
+        bool retriedResolve;
+        bool active;
+        PendingBridgeSearch()
+            : requestId(0), sentTimestampMs(0), pollCount(0),
+              retriedResolve(false), active(false) {}
+    };
+    PendingBridgeSearch m_pendingBridgeSearch;
+    QTimer *m_bridgeSearchTimer;
+
+    struct PendingWaGroupSync {
+        QStringList activeAccounts;
+        QStringList targetBridges; // e.g. "whatsapp", "signal"
+        QString currentBridge;
+        QString currentBotUserId;
+        QString botRoomId;
+        QString pendingMsgId;
+        qint64 sentTimestampMs;
+        int pollCount;
+        bool anyQueued;
+        bool active;
+        PendingWaGroupSync() : sentTimestampMs(0), pollCount(0), anyQueued(false), active(false) {}
+    };
+    PendingWaGroupSync m_pendingWaGroupSync;
+    QTimer *m_waGroupSyncTimer;
+    void startWaGroupSyncBeforeInitialSync(const QStringList &activeAccounts, const QStringList &targetBridges);
+    void processNextBridgeGroupSync();
+
+    QHash<QString, QString> m_contactDmRoomCache;
+    QString m_lastBridgeSearchQuery;
+    QSet<QString> m_lastBridgeSearchIds;
+    QSet<QString> m_pendingProfileAvatarFetches;
+    void fetchContactAvatarUrl(const QString &userId);
+
     qint64 m_lastThumbPruneMs;
     QString normalizePhoneE164(const QString &rawPhone) const;
+    QString bridgeBotUserIdForAccount(const QString &accountID) const;
+    QString bridgeBotRoomKeyForAccount(const QString &accountID) const;
     void sendBridgeBotCommand(const QString &botRoomId, const QString &commandText);
     void createBridgeBotRoom();
+    void muteBridgeBotRoom(const QString &botRoomId);
+    void markBridgeBotEventRead(const QString &botRoomId, const QString &eventId);
+    void startBridgeSearch(const QString &accountID, const QString &query, int requestId);
+    void createBridgeSearchBotRoom();
+    void sendBridgeSearchCommand(const QString &botRoomId, const QString &commandText);
 
     QList<QVariantMap> m_forwardQueue;
     bool m_forwardInFlight;

@@ -271,10 +271,20 @@ void HubIntegration::syncAccounts()
         bool isActive = settings.value("state_" + accID, true).toBool();
         if (isActive) {
             ensureAccount(accID);
-        } else if (m_registeredAccounts.contains(accID)) {
-            uds_account_key_t udsAccId = m_registeredAccounts.take(accID);
-            uds_account_removed(m_udsHandle, udsAccId);
-            qDebug() << "[HUB] Removed disabled Hub account:" << accID << "udsId:" << udsAccId;
+        } else {
+            uds_account_key_t udsAccId = 0;
+            if (m_registeredAccounts.contains(accID)) {
+                udsAccId = m_registeredAccounts.take(accID);
+            } else {
+                qint64 savedId = settings.value("hub_uds_account_id/" + accID, 0).toLongLong();
+                if (savedId >= 600000) {
+                    udsAccId = (uds_account_key_t)savedId;
+                }
+            }
+            if (udsAccId >= 600000) {
+                int remRet = uds_account_removed(m_udsHandle, udsAccId);
+                qDebug() << "[HUB] Removed disabled Hub account:" << accID << "udsId:" << udsAccId << "ret:" << remRet;
+            }
         }
     }
 

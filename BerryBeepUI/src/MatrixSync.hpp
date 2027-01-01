@@ -115,7 +115,13 @@ private:
     QList<QPair<QString, QString> > m_previewBackfillQueue;
     int m_previewBackfillInFlight;
     int m_previewBackfillDoneSinceRefresh;
+    bool m_initialSyncWaitingBackfill;
+    int m_initialBackfillTotal;
+    int m_initialBackfillCompleted;
+    int m_initialSyncChatsCount;
+    int m_initialSyncMsgsCount;
     void pumpPreviewBackfill();
+    void advanceInitialBackfillProgress(int savedInThisRoom);
 
     QList<GapBackfillJob> m_gapBackfillQueue;
     QSet<QString> m_gapBackfillActiveRooms;

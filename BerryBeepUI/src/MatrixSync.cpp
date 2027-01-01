@@ -17,6 +17,11 @@ MatrixSync::MatrixSync(ModernHttpClient *httpClient, MatrixCrypto *crypto, QObje
     , m_syncInFlight(false)
     , m_previewBackfillInFlight(0)
     , m_previewBackfillDoneSinceRefresh(0)
+    , m_initialSyncWaitingBackfill(false)
+    , m_initialBackfillTotal(0)
+    , m_initialBackfillCompleted(0)
+    , m_initialSyncChatsCount(0)
+    , m_initialSyncMsgsCount(0)
     , m_gapBackfillInFlight(0)
 {
     if (m_crypto) {
@@ -102,11 +107,16 @@ QString MatrixSync::detectAccountForRoom(const QVariantList &stateEvents,
         }
     }
 
-    // 2. Check member user IDs (e.g. @whatsapp_123:beeper.com, @telegrambot:beeper.com)
+    // 2. Check JOINED member user IDs (e.g. @whatsapp_123:beeper.local, @telegrambot:beeper.local)
+    //    Skip unanswered "invite" events so unbridged Matrix rooms with a pending invite never show up under WhatsApp.
     QVariantList allEvents = stateEvents;
     allEvents.append(timelineEvents);
     for (int i = 0; i < allEvents.size(); ++i) {
         QVariantMap ev = allEvents.at(i).toMap();
+        if (ev.value("type").toString() == "m.room.member") {
+            QString membership = ev.value("content").toMap().value("membership").toString();
+            if (membership != "join") continue;
+        }
         QString candidate = ev.value("state_key").toString().toLower();
         if (candidate.isEmpty()) candidate = ev.value("sender").toString().toLower();
         if (candidate.isEmpty() || candidate == m_userId.toLower()) continue;
@@ -140,10 +150,15 @@ void MatrixSync::startInitialSync(const QStringList &activeAccountIDs)
     m_fetchedRooms.clear();
     m_previewBackfillQueue.clear();
     m_previewBackfillDoneSinceRefresh = 0;
+    m_initialSyncWaitingBackfill = false;
+    m_initialBackfillTotal = 0;
+    m_initialBackfillCompleted = 0;
+    m_initialSyncChatsCount = 0;
+    m_initialSyncMsgsCount = 0;
     m_gapBackfillQueue.clear();
     m_gapBackfillActiveRooms.clear();
 
-    emit syncProgress("Syncing chats from matrix.beeper.com...", 10);
+    emit syncProgress("Fetching chat list...", 5);
 
     QString filter = "{\"room\":{\"timeline\":{\"limit\":20,\"types\":[\"m.room.message\",\"m.room.encrypted\",\"m.sticker\"]},\"state\":{\"lazy_load_members\":true}},\"presence\":{\"types\":[]}}";
     QString encFilter = QString::fromLatin1(QUrl::toPercentEncoding(filter));
@@ -404,7 +419,10 @@ void MatrixSync::onRoomMessagesReplyFinished()
     if (status < 200 || status >= 300 || body.isEmpty()) {
         if (!isOlder && !isPreviewBackfill && !isGapBackfill) m_fetchedRooms.remove(roomId);
         if (isOlder) emit olderMessagesFetched(roomId, 0, !m_roomEndTokens.value(roomId).isEmpty());
-        if (isPreviewBackfill) pumpPreviewBackfill();
+        if (isPreviewBackfill) {
+            pumpPreviewBackfill();
+            advanceInitialBackfillProgress(0);
+        }
         if (isGapBackfill) {
             m_gapBackfillActiveRooms.remove(roomId);
             pumpGapBackfill();
@@ -428,7 +446,10 @@ void MatrixSync::onRoomMessagesReplyFinished()
 
     if (chunk.isEmpty()) {
         if (isOlder) emit olderMessagesFetched(roomId, 0, false);
-        if (isPreviewBackfill) pumpPreviewBackfill();
+        if (isPreviewBackfill) {
+            pumpPreviewBackfill();
+            advanceInitialBackfillProgress(0);
+        }
         if (isGapBackfill) {
             m_gapBackfillActiveRooms.remove(roomId);
             pumpGapBackfill();
@@ -437,7 +458,13 @@ void MatrixSync::onRoomMessagesReplyFinished()
     }
 
     QSqlDatabase msgDb = QSqlDatabase::database("messages_db_conn");
-    if (!msgDb.isOpen()) return;
+    if (!msgDb.isOpen()) {
+        if (isPreviewBackfill) {
+            pumpPreviewBackfill();
+            advanceInitialBackfillProgress(0);
+        }
+        return;
+    }
 
     // Load member displaynames & avatars from chats.participants_json if available
     QMap<QString, QString> memberNames;
@@ -772,12 +799,13 @@ void MatrixSync::onRoomMessagesReplyFinished()
         if (saved > 0) {
             m_previewBackfillDoneSinceRefresh++;
         }
+        pumpPreviewBackfill();
         bool finishedAll = m_previewBackfillQueue.isEmpty() && m_previewBackfillInFlight == 0;
-        if (m_previewBackfillDoneSinceRefresh >= 6 || (finishedAll && m_previewBackfillDoneSinceRefresh > 0)) {
+        if (!m_initialSyncWaitingBackfill && (m_previewBackfillDoneSinceRefresh >= 6 || (finishedAll && m_previewBackfillDoneSinceRefresh > 0))) {
             m_previewBackfillDoneSinceRefresh = 0;
             emit roomMessagesFetched(roomId, saved > 0 ? saved : 1);
         }
-        pumpPreviewBackfill();
+        advanceInitialBackfillProgress(saved);
         return;
     }
 
@@ -834,15 +862,22 @@ void MatrixSync::onSyncReplyFinished()
     }
 
     if (isInitial) {
-        emit syncProgress("Decrypting & saving chats...", 55);
+        emit syncProgress("Processing chat list...", 15);
     }
 
     int chatsProcessed = 0;
     int msgsProcessed = processSyncPayload(body, isInitial, chatsProcessed);
 
     if (isInitial) {
-        emit syncProgress(QString("Synced %1 chats, %2 messages").arg(chatsProcessed).arg(msgsProcessed), 95);
-        emit initialSyncFinished(chatsProcessed, msgsProcessed);
+        if (m_initialSyncWaitingBackfill) {
+            m_initialSyncChatsCount = chatsProcessed;
+            m_initialSyncMsgsCount = msgsProcessed;
+            emit syncProgress(QString("Downloading messages (0 / %1 chats)...").arg(m_initialBackfillTotal), 20);
+            pumpPreviewBackfill();
+        } else {
+            emit syncProgress(QString("Synced %1 chats, %2 messages").arg(chatsProcessed).arg(msgsProcessed), 100);
+            emit initialSyncFinished(chatsProcessed, msgsProcessed);
+        }
     } else {
         emit incrementalSyncFinished(msgsProcessed);
     }
@@ -944,8 +979,10 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
         }
     }
 
-    QVariantMap joinRooms = root.value("rooms").toMap().value("join").toMap();
-    qDebug() << "[MatrixSync] Joined rooms in sync:" << joinRooms.size();
+    QVariantMap roomsObj = root.value("rooms").toMap();
+    QVariantMap joinRooms = roomsObj.value("join").toMap();
+    QVariantMap leaveRooms = roomsObj.value("leave").toMap();
+    qDebug() << "[MatrixSync] Joined rooms in sync:" << joinRooms.size() << "left:" << leaveRooms.size();
 
     QSqlDatabase chatDb = QSqlDatabase::database("chats_db_conn");
     QSqlDatabase msgDb = QSqlDatabase::database("messages_db_conn");
@@ -982,6 +1019,52 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
     int totalTimelineEvents = 0;
     int pinnedRoomsCount = 0;
     bool chatMetadataChanged = false;
+
+    // Remove any rooms the user left/deleted on Beeper or another client
+    if (!leaveRooms.isEmpty()) {
+        QSqlQuery delLeftChat(chatDb);
+        delLeftChat.prepare("DELETE FROM chats WHERE id = ?");
+        QSqlQuery delLeftMsgs(msgDb);
+        delLeftMsgs.prepare("DELETE FROM messages WHERE chatID = ?");
+        for (QVariantMap::const_iterator lit = leaveRooms.begin(); lit != leaveRooms.end(); ++lit) {
+            QString leftRoomId = lit.key();
+            if (leftRoomId.isEmpty()) continue;
+            delLeftChat.bindValue(0, leftRoomId);
+            delLeftChat.exec();
+            delLeftMsgs.bindValue(0, leftRoomId);
+            delLeftMsgs.exec();
+            chatMetadataChanged = true;
+            qDebug() << "[MatrixSync] Removed left room from local DB:" << leftRoomId;
+        }
+    }
+
+    // On full/manual sync, prune any local rooms that are no longer in the server's joined rooms list
+    if (isInitial) {
+        QStringList staleRoomIds;
+        QSqlQuery listQ(chatDb);
+        if (listQ.exec("SELECT id FROM chats")) {
+            while (listQ.next()) {
+                QString rid = listQ.value(0).toString();
+                if (!rid.isEmpty() && !joinRooms.contains(rid)) {
+                    staleRoomIds.append(rid);
+                }
+            }
+        }
+        if (!staleRoomIds.isEmpty()) {
+            QSqlQuery delStaleChat(chatDb);
+            delStaleChat.prepare("DELETE FROM chats WHERE id = ?");
+            QSqlQuery delStaleMsgs(msgDb);
+            delStaleMsgs.prepare("DELETE FROM messages WHERE chatID = ?");
+            for (int si = 0; si < staleRoomIds.size(); ++si) {
+                delStaleChat.bindValue(0, staleRoomIds.at(si));
+                delStaleChat.exec();
+                delStaleMsgs.bindValue(0, staleRoomIds.at(si));
+                delStaleMsgs.exec();
+                chatMetadataChanged = true;
+            }
+            qDebug() << "[MatrixSync] Pruned" << staleRoomIds.size() << "stale/left rooms on full sync.";
+        }
+    }
     QList<QVariantMap> pendingNotifications;
     QList<QPair<QString, bool> > readOnlyChanges;
     QList<QPair<QString, QString> > priorityBackfillRooms;
@@ -1047,8 +1130,29 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
         }
 
         if (isSpace) continue;
-        if (roomId == settings.value("bridge_bot_room_whatsapp").toString() ||
-            roomId == settings.value("bridge_bot_room_telegram").toString()) {
+        bool isBridgeBotRoom = false;
+        QStringList allSettingKeys = settings.allKeys();
+        for (int ki = 0; ki < allSettingKeys.size(); ++ki) {
+            if (allSettingKeys.at(ki).startsWith("bridge_bot_room_") &&
+                settings.value(allSettingKeys.at(ki)).toString() == roomId) {
+                isBridgeBotRoom = true;
+                break;
+            }
+        }
+        if (!isBridgeBotRoom && memberNames.size() <= 2) {
+            for (QMap<QString, QString>::const_iterator mit = memberNames.begin(); mit != memberNames.end(); ++mit) {
+                QString lowMember = mit.key().toLower();
+                if (lowMember.endsWith("bot:beeper.local") || lowMember.endsWith("bot:beeper.com")) {
+                    isBridgeBotRoom = true;
+                    break;
+                }
+            }
+        }
+        if (isBridgeBotRoom) {
+            QSqlQuery delBot(chatDb);
+            delBot.prepare("DELETE FROM chats WHERE id = ?");
+            delBot.addBindValue(roomId);
+            delBot.exec();
             continue;
         }
 
@@ -1101,7 +1205,7 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
         }
 
         QString accountID = detectAccountForRoom(stateEvents, timelineEvents, allKnownAccounts);
-        if (accountID == "matrix" && hasExistingChat && !existingAccountID.isEmpty()) {
+        if (!isInitial && accountID == "matrix" && hasExistingChat && !existingAccountID.isEmpty()) {
             accountID = existingAccountID;
         }
         if (!m_activeAccountIDs.isEmpty() && !m_activeAccountIDs.contains(accountID)) {
@@ -1183,6 +1287,7 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
         qint64 latestTimelineTs = 0;
         QVariantMap latestPreview;
         int incomingFromOthers = 0;
+        int savedInRoom = 0;
         bool selfSentInTimeline = false;
 
         if (timelineEvents.isEmpty()) {
@@ -1446,6 +1551,7 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             upsertMsg.bindValue(17, "");
             upsertMsg.exec();
             totalMsgs++;
+            savedInRoom++;
 
             if (tsMs >= latestTs) {
                 latestTs = tsMs;
@@ -1645,7 +1751,7 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
         upsertChat.exec();
         outChatsProcessed++;
 
-        if (isInitial && previewJsonFinal.isEmpty()) {
+        if (isInitial && (previewJsonFinal.isEmpty() || savedInRoom < 20)) {
             if (finalPinned || unreadCount > 0) {
                 priorityBackfillRooms.append(qMakePair(roomId, accountID));
             } else {
@@ -1708,8 +1814,10 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
         m_previewBackfillQueue.append(priorityBackfillRooms);
         m_previewBackfillQueue.append(normalBackfillRooms);
         m_previewBackfillDoneSinceRefresh = 0;
-        qDebug() << "[MatrixSync] Queued" << m_previewBackfillQueue.size() << "rooms for server preview/activity backfill";
-        pumpPreviewBackfill();
+        m_initialBackfillTotal = m_previewBackfillQueue.size();
+        m_initialBackfillCompleted = 0;
+        m_initialSyncWaitingBackfill = true;
+        qDebug() << "[MatrixSync] Queued" << m_previewBackfillQueue.size() << "selected-network rooms for 20-msg initial backfill";
     }
     if (!isInitial && !gapBackfillJobs.isEmpty()) {
         for (int gi = 0; gi < gapBackfillJobs.size(); ++gi) {
@@ -2265,9 +2373,9 @@ void MatrixSync::pumpPreviewBackfill()
         QString accountId = item.second;
 
         QString encRoom = QString::fromLatin1(QUrl::toPercentEncoding(roomId));
-        QString encFilter = QString::fromLatin1(QUrl::toPercentEncoding("{\"lazy_load_members\":true,\"types\":[\"m.room.message\",\"m.room.encrypted\",\"m.sticker\"]}"));
+        QString encFilter = QString::fromLatin1(QUrl::toPercentEncoding("{\"lazy_load_members\":true,\"types\":[\"m.room.message\",\"m.room.encrypted\",\"m.sticker\",\"m.reaction\"]}"));
         QUrl url = matrixUrl("/_matrix/client/v3/rooms/" + encRoom +
-                             "/messages?dir=b&limit=5&filter=" + encFilter);
+                             "/messages?dir=b&limit=20&filter=" + encFilter);
 
         m_previewBackfillInFlight++;
         ModernHttpReply *reply = m_http->get(url, authHeaders(), 20);
@@ -2276,6 +2384,27 @@ void MatrixSync::pumpPreviewBackfill()
         reply->setProperty("isOlder", false);
         reply->setProperty("isPreviewBackfill", true);
         connect(reply, SIGNAL(finished()), this, SLOT(onRoomMessagesReplyFinished()));
+    }
+}
+
+void MatrixSync::advanceInitialBackfillProgress(int savedInThisRoom)
+{
+    if (!m_initialSyncWaitingBackfill) return;
+    m_initialBackfillCompleted++;
+    m_initialSyncMsgsCount += savedInThisRoom;
+
+    bool finishedAll = m_previewBackfillQueue.isEmpty() && m_previewBackfillInFlight == 0;
+    if (finishedAll) {
+        m_initialSyncWaitingBackfill = false;
+        emit syncProgress(QString("Synced %1 chats, %2 messages").arg(m_initialSyncChatsCount).arg(m_initialSyncMsgsCount), 100);
+        emit initialSyncFinished(m_initialSyncChatsCount, m_initialSyncMsgsCount);
+    } else {
+        int pct = 20;
+        if (m_initialBackfillTotal > 0) {
+            pct = 20 + (m_initialBackfillCompleted * 80) / m_initialBackfillTotal;
+            if (pct > 99) pct = 99;
+        }
+        emit syncProgress(QString("Downloading messages (%1 / %2 chats)...").arg(m_initialBackfillCompleted).arg(m_initialBackfillTotal), pct);
     }
 }
 

@@ -786,6 +786,12 @@ Database::Database(QObject *parent) : QObject(parent)
     m_bridgePollTimer = new QTimer(this);
     m_bridgePollTimer->setInterval(1500);
     connect(m_bridgePollTimer, SIGNAL(timeout()), this, SLOT(pollBridgeBotReply()));
+    m_bridgeSearchTimer = new QTimer(this);
+    m_bridgeSearchTimer->setInterval(1200);
+    connect(m_bridgeSearchTimer, SIGNAL(timeout()), this, SLOT(pollBridgeSearchReply()));
+    m_waGroupSyncTimer = new QTimer(this);
+    m_waGroupSyncTimer->setInterval(1200);
+    connect(m_waGroupSyncTimer, SIGNAL(timeout()), this, SLOT(pollWaGroupSyncReply()));
     m_audioRecorder = 0;
     m_lastThumbPruneMs = 0;
     m_voiceTimer = 0;
@@ -946,7 +952,13 @@ QVariantList Database::getSelectedAccountsForMain() {
 void Database::updateSetting(const QString &accID, bool value) {
     m_settings.setValue("state_" + accID, value);
     m_settings.sync();
-    qDebug()<<"DATABASE updateSetting called!";
+    qDebug()<<"DATABASE updateSetting called!" << accID << value;
+    if (m_invokeManager) {
+        bb::system::InvokeRequest hubSyncReq;
+        hubSyncReq.setTarget("com.example.BerryBeepUIService");
+        hubSyncReq.setAction("com.example.BerryBeepUIService.HUB_SYNC_ACCOUNTS");
+        m_invokeManager->invoke(hubSyncReq);
+    }
 }
 
 bool Database::getSetting(const QString &accID, bool defaultValue) {
@@ -1398,14 +1410,259 @@ QVariantList Database::getChatListForAccount(const QString &accountID, int limit
     qDebug() << "[DATABASE] Loaded" << chatList.size() << "chats for account:" << accountID;
     return chatList;
 }
+static QString bridgeCommandPrefixForAccount(const QString &accountID);
+
 void Database::syncChats(const QString &cursor, QString callbackAction) {
     Q_UNUSED(cursor);
     if (!m_matrixSync) return;
     m_matrixSync->setCredentials(m_url, m_accessToken, m_beeperAuth->userId());
+    QStringList activeAccs = getActiveAccountIDs();
     if (callbackAction == "PREPARE_QUEUE") {
-        m_matrixSync->startInitialSync(getActiveAccountIDs());
+        QStringList groupSyncBridges;
+        for (int i = 0; i < activeAccs.size(); ++i) {
+            QString low = activeAccs.at(i).toLower();
+            if (low.contains("whatsapp") || low.contains("signal")) {
+                groupSyncBridges.append(activeAccs.at(i));
+            }
+        }
+        if (!groupSyncBridges.isEmpty() && m_matrixCrypto && m_modernHttp) {
+            startWaGroupSyncBeforeInitialSync(activeAccs, groupSyncBridges);
+            return;
+        }
+        m_matrixSync->startInitialSync(activeAccs);
     } else {
-        m_matrixSync->startIncrementalSync(getActiveAccountIDs(), 0);
+        m_matrixSync->startIncrementalSync(activeAccs, 0);
+    }
+}
+
+void Database::startWaGroupSyncBeforeInitialSync(const QStringList &activeAccounts, const QStringList &targetBridges) {
+    m_waGroupSyncTimer->stop();
+    m_pendingWaGroupSync = PendingWaGroupSync();
+    m_pendingWaGroupSync.activeAccounts = activeAccounts;
+    m_pendingWaGroupSync.targetBridges = targetBridges;
+    m_pendingWaGroupSync.active = true;
+    processNextBridgeGroupSync();
+}
+
+void Database::processNextBridgeGroupSync() {
+    m_waGroupSyncTimer->stop();
+    if (!m_pendingWaGroupSync.active) return;
+
+    if (m_pendingWaGroupSync.targetBridges.isEmpty()) {
+        if (m_pendingWaGroupSync.anyQueued) {
+            emit syncProgress("Groups queued, fetching chats...", 15);
+            QTimer::singleShot(4000, this, SLOT(continueInitialSyncAfterWaGroups()));
+        } else {
+            continueInitialSyncAfterWaGroups();
+        }
+        return;
+    }
+
+    QString bridgeAcc = m_pendingWaGroupSync.targetBridges.takeFirst();
+    QString botUser = bridgeBotUserIdForAccount(bridgeAcc);
+    if (botUser.isEmpty()) {
+        processNextBridgeGroupSync();
+        return;
+    }
+
+    m_pendingWaGroupSync.currentBridge = bridgeAcc;
+    m_pendingWaGroupSync.currentBotUserId = botUser;
+    m_pendingWaGroupSync.botRoomId.clear();
+
+    QString niceName = bridgeAcc.toLower().contains("signal") ? "Signal" : "WhatsApp";
+    emit syncProgress("Syncing " + niceName + " groups...", 5);
+
+    QString cacheKey = bridgeBotRoomKeyForAccount(bridgeAcc);
+    QString cachedBotRoom = m_settings.value(cacheKey, "").toString().trimmed();
+    qDebug() << "[DATABASE] Pre-sync: triggering 'sync groups' for" << bridgeAcc << "via E2EE bot room:" << cachedBotRoom;
+
+    if (!cachedBotRoom.isEmpty()) {
+        m_pendingWaGroupSync.botRoomId = cachedBotRoom;
+        sendPendingWaGroupSyncCommand();
+        return;
+    }
+
+    QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
+    while (base.endsWith('/')) base.chop(1);
+    QUrl url(base + "/_matrix/client/v3/createRoom");
+
+    QMap<QString, QString> headers;
+    headers["Authorization"] = "Bearer " + m_accessToken;
+    headers["Content-Type"] = "application/json";
+    headers["Accept"] = "application/json";
+
+    QVariantMap payload;
+    payload["is_direct"] = true;
+    payload["preset"] = "trusted_private_chat";
+    QVariantList inviteList;
+    inviteList.append(botUser);
+    payload["invite"] = inviteList;
+
+    QVariantMap encContent;
+    encContent["algorithm"] = "m.megolm.v1.aes-sha2";
+    QVariantMap encEvent;
+    encEvent["type"] = "m.room.encryption";
+    encEvent["state_key"] = "";
+    encEvent["content"] = encContent;
+    QVariantList initialState;
+    initialState.append(encEvent);
+    payload["initial_state"] = initialState;
+
+    QByteArray jsonPayload;
+    bb::data::JsonDataAccess jda;
+    jda.saveToBuffer(payload, &jsonPayload);
+
+    ModernHttpReply *reply = m_modernHttp->post(url, jsonPayload, headers, 20);
+    if (!reply) {
+        processNextBridgeGroupSync();
+        return;
+    }
+    connect(reply, SIGNAL(finished()), this, SLOT(onWaGroupSyncRoomCreated()));
+}
+
+void Database::onWaGroupSyncRoomCreated() {
+    ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
+    if (!reply) return;
+
+    int status = reply->statusCode();
+    QByteArray body = reply->readAll();
+    bool hasErr = reply->hasError();
+    reply->deleteLater();
+
+    if (!m_pendingWaGroupSync.active) return;
+
+    if (hasErr || status < 200 || status >= 300) {
+        qWarning() << "[DATABASE] Group sync bot room creation failed HTTP" << status << "for" << m_pendingWaGroupSync.currentBridge;
+        processNextBridgeGroupSync();
+        return;
+    }
+
+    bb::data::JsonDataAccess jda;
+    QString roomId = jda.loadFromBuffer(body).toMap().value("room_id").toString();
+    if (roomId.isEmpty()) {
+        processNextBridgeGroupSync();
+        return;
+    }
+
+    m_pendingWaGroupSync.botRoomId = roomId;
+    m_settings.setValue(bridgeBotRoomKeyForAccount(m_pendingWaGroupSync.currentBridge), roomId);
+    m_settings.sync();
+    muteBridgeBotRoom(roomId);
+
+    qDebug() << "[DATABASE] Group sync E2EE bot room created:" << roomId << "- waiting 1.2s for bot join...";
+    QTimer::singleShot(1200, this, SLOT(sendPendingWaGroupSyncCommand()));
+}
+
+void Database::sendPendingWaGroupSyncCommand() {
+    if (!m_pendingWaGroupSync.active || m_pendingWaGroupSync.botRoomId.isEmpty() || !m_matrixSync || !m_matrixCrypto) {
+        processNextBridgeGroupSync();
+        return;
+    }
+
+    muteBridgeBotRoom(m_pendingWaGroupSync.botRoomId);
+
+    QString prefix = bridgeCommandPrefixForAccount(m_pendingWaGroupSync.currentBridge);
+    QString fullCmd = prefix.isEmpty() ? QString("sync groups") : (prefix + " sync groups");
+
+    QString pendingId = "bridge_syncgrp_" + QString::number(QDateTime::currentMSecsSinceEpoch());
+    m_pendingWaGroupSync.pendingMsgId = pendingId;
+    m_pendingWaGroupSync.sentTimestampMs = QDateTime::currentMSecsSinceEpoch() - 2000;
+    m_pendingWaGroupSync.pollCount = 0;
+
+    qDebug() << "[DATABASE] Sending E2EE" << fullCmd << "to room:" << m_pendingWaGroupSync.botRoomId;
+    m_matrixSync->sendMessage(m_pendingWaGroupSync.botRoomId, pendingId, fullCmd);
+}
+
+void Database::pollWaGroupSyncReply() {
+    if (!m_pendingWaGroupSync.active || !m_modernHttp) {
+        m_waGroupSyncTimer->stop();
+        return;
+    }
+
+    m_pendingWaGroupSync.pollCount++;
+    if (m_pendingWaGroupSync.pollCount > 10) {
+        qWarning() << "[DATABASE] Group sync timed out for" << m_pendingWaGroupSync.currentBridge << "- continuing...";
+        processNextBridgeGroupSync();
+        return;
+    }
+
+    performPeriodicSync();
+
+    QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
+    while (base.endsWith('/')) base.chop(1);
+    QString encRoom = QString::fromLatin1(QUrl::toPercentEncoding(m_pendingWaGroupSync.botRoomId));
+    QUrl url = QUrl::fromEncoded((base + "/_matrix/client/v3/rooms/" + encRoom + "/messages?dir=b&limit=6").toUtf8());
+
+    QMap<QString, QString> headers;
+    headers["Authorization"] = "Bearer " + m_accessToken;
+    headers["Accept"] = "application/json";
+
+    ModernHttpReply *reply = m_modernHttp->get(url, headers, 15);
+    if (!reply) return;
+    connect(reply, SIGNAL(finished()), this, SLOT(onWaGroupSyncMessagesFetched()));
+}
+
+void Database::onWaGroupSyncMessagesFetched() {
+    ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
+    if (!reply) return;
+
+    int status = reply->statusCode();
+    QByteArray body = reply->readAll();
+    bool hasErr = reply->hasError();
+    reply->deleteLater();
+
+    if (!m_pendingWaGroupSync.active) return;
+    if (hasErr || status < 200 || status >= 300 || body.isEmpty()) return;
+
+    bb::data::JsonDataAccess jda;
+    QVariantList chunk = jda.loadFromBuffer(body).toMap().value("chunk").toList();
+
+    for (int i = 0; i < chunk.size(); ++i) {
+        QVariantMap ev = chunk.at(i).toMap();
+        QString evType = ev.value("type").toString();
+        QString senderId = ev.value("sender").toString();
+        if (senderId.compare(m_pendingWaGroupSync.currentBotUserId, Qt::CaseInsensitive) != 0) continue;
+
+        qint64 tsMs = ev.value("origin_server_ts").toLongLong();
+        if (tsMs < m_pendingWaGroupSync.sentTimestampMs) continue;
+
+        QVariantMap content = ev.value("content").toMap();
+        if (evType == "m.room.encrypted" && m_matrixCrypto) {
+            QVariantMap decrypted = m_matrixCrypto->decryptMegolmEvent(m_pendingWaGroupSync.botRoomId, content);
+            if (decrypted.isEmpty()) continue;
+            evType = decrypted.value("type").toString();
+            content = decrypted.value("content").toMap();
+        }
+        if (evType != "m.room.message") continue;
+
+        QString msgBody = content.value("body").toString().trimmed();
+        QString lowBody = msgBody.toLower();
+        QString botEvId = ev.value("event_id").toString();
+        if (!botEvId.isEmpty()) markBridgeBotEventRead(m_pendingWaGroupSync.botRoomId, botEvId);
+
+        if (lowBody.contains("bridge bot") || lowBody.contains("for help") || lowBody.startsWith("hello, i'm")) {
+            continue;
+        }
+
+        qDebug() << "[DATABASE] Group sync bot reply (" << m_pendingWaGroupSync.currentBridge << "):" << msgBody;
+        m_waGroupSyncTimer->stop();
+
+        if (lowBody.contains("queued") || lowBody.contains("synced") || lowBody.contains("syncing")) {
+            m_pendingWaGroupSync.anyQueued = true;
+        }
+        processNextBridgeGroupSync();
+        return;
+    }
+}
+
+void Database::continueInitialSyncAfterWaGroups() {
+    m_waGroupSyncTimer->stop();
+    if (!m_pendingWaGroupSync.active) return;
+    QStringList accs = m_pendingWaGroupSync.activeAccounts;
+    m_pendingWaGroupSync.active = false;
+
+    if (m_matrixSync) {
+        m_matrixSync->startInitialSync(accs);
     }
 }
 
@@ -1456,6 +1713,34 @@ void Database::onMatrixSyncError(const QString &error) {
 }
 
 void Database::onMatrixMessageSent(const QString &pendingMsgId, const QString &matrixEventId) {
+    if (pendingMsgId.startsWith("bridge_cmd_")) {
+        if (m_pendingBridgeChat.active && pendingMsgId == m_pendingBridgeChat.pendingMsgId) {
+            qDebug() << "[DATABASE] E2EE bridge command delivered:" << matrixEventId << "- starting reply poll...";
+            m_pendingBridgeChat.sentTimestampMs = QDateTime::currentMSecsSinceEpoch() - 1000;
+            m_pendingBridgeChat.pollCount = 0;
+            m_bridgePollTimer->start();
+        }
+        return;
+    }
+    if (pendingMsgId.startsWith("bridge_srch_")) {
+        if (m_pendingBridgeSearch.active && pendingMsgId == m_pendingBridgeSearch.pendingMsgId &&
+            m_pendingBridgeSearch.requestId == m_searchRequestId) {
+            qDebug() << "[DATABASE] E2EE bridge search delivered:" << matrixEventId << "- starting reply poll...";
+            m_pendingBridgeSearch.sentTimestampMs = QDateTime::currentMSecsSinceEpoch() - 1000;
+            m_pendingBridgeSearch.pollCount = 0;
+            m_bridgeSearchTimer->start();
+        }
+        return;
+    }
+    if (pendingMsgId.startsWith("bridge_syncgrp_")) {
+        if (m_pendingWaGroupSync.active && pendingMsgId == m_pendingWaGroupSync.pendingMsgId) {
+            qDebug() << "[DATABASE] E2EE WA group sync command delivered:" << matrixEventId << "- starting reply poll...";
+            m_pendingWaGroupSync.sentTimestampMs = QDateTime::currentMSecsSinceEpoch() - 1000;
+            m_pendingWaGroupSync.pollCount = 0;
+            m_waGroupSyncTimer->start();
+        }
+        return;
+    }
     emit messageSentSuccessfully(pendingMsgId);
     emit messageDelivered(pendingMsgId, matrixEventId);
     QFile refreshFile("/accounts/1000/shared/misc/BerryBeep/ui_refresh_trigger.txt");
@@ -3140,6 +3425,7 @@ void Database::downloadAttachment(const QString &mxcUrl, const QString &messageI
     reply->setProperty("localPath", localPath);
     reply->setProperty("expectedSize", fileSize);
 
+    connect(reply, SIGNAL(downloadProgress(qint64,qint64)), this, SLOT(onDownloadProgress(qint64,qint64)));
     connect(reply, SIGNAL(finished()), this, SLOT(onAttachmentDownloaded()));
 }
 
@@ -3453,19 +3739,18 @@ void Database::processAutoDownloadsForRecentMessages() {
     }
 }
 
-void Database::onDownloadProgress(qint64 bytesReceived) {
-    QNetworkReply* reply = qobject_cast<QNetworkReply*>(sender());
+void Database::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal) {
+    QObject* reply = sender();
     if (!reply) return;
 
-    qint64 expectedSize = reply->property("expectedSize").toLongLong();
-
+    qint64 expectedSize = (bytesTotal > 0) ? bytesTotal : reply->property("expectedSize").toLongLong();
     if (expectedSize > 0) {
         QString messageId = reply->property("messageId").toString();
+        if (messageId.isEmpty()) return;
 
         qint64 current = (bytesReceived > expectedSize) ? expectedSize : bytesReceived;
-
-        int progress = (int)((current * 100) / expectedSize);
-
+        int progress = (int)((current * 99) / expectedSize);
+        if (progress < 1 && bytesReceived > 0) progress = 1;
         emit downloadProgress(messageId, progress);
     }
 }
@@ -3994,6 +4279,121 @@ static QString normalizeDigitsOnly(const QString &input) {
     return digits;
 }
 
+static QString turkishFold(const QString &input) {
+    QString out;
+    out.reserve(input.size());
+    for (int i = 0; i < input.size(); ++i) {
+        QChar ch = input.at(i);
+        ushort u = ch.unicode();
+        switch (u) {
+            case 0x0130: // İ
+            case 0x0131: // ı
+            case 'I':
+            case 'i':
+                out.append(QLatin1Char('i'));
+                break;
+            case 0x015E: // Ş
+            case 0x015F: // ş
+                out.append(QLatin1Char('s'));
+                break;
+            case 0x011E: // Ğ
+            case 0x011F: // ğ
+                out.append(QLatin1Char('g'));
+                break;
+            case 0x00DC: // Ü
+            case 0x00FC: // ü
+                out.append(QLatin1Char('u'));
+                break;
+            case 0x00D6: // Ö
+            case 0x00F6: // ö
+                out.append(QLatin1Char('o'));
+                break;
+            case 0x00C7: // Ç
+            case 0x00E7: // ç
+                out.append(QLatin1Char('c'));
+                break;
+            default:
+                out.append(ch.toLower());
+                break;
+        }
+    }
+    return out;
+}
+
+static bool turkishContains(const QString &haystack, const QString &needle) {
+    if (needle.isEmpty()) return true;
+    if (haystack.isEmpty()) return false;
+    return turkishFold(haystack).contains(turkishFold(needle));
+}
+
+static QString decodeBasicHtmlEntities(QString s) {
+    s.replace("&amp;", "&");
+    s.replace("&lt;", "<");
+    s.replace("&gt;", ">");
+    s.replace("&quot;", "\"");
+    s.replace("&#39;", "'");
+    s.replace("&apos;", "'");
+    return s;
+}
+
+static QString bridgeCommandPrefixForAccount(const QString &accountID) {
+    QString low = accountID.trimmed().toLower();
+    if (low.contains("whatsapp")) return "!wa";
+    if (low.contains("telegram")) return "!tg";
+    if (low.contains("signal")) return "!signal";
+    if (low.contains("instagram")) return "!ig";
+    if (low.contains("facebook") || low.contains("messenger") || low == "meta") return "!meta";
+    if (low.contains("googlechat") || low.contains("gchat")) return "!gc";
+    if (low.contains("gmessages") || low.contains("googlemessages") || low.contains("androidsms")) return "!gm";
+    if (low.contains("discord")) return "!discord";
+    if (low.contains("slack")) return "!slack";
+    if (low.contains("twitter") || low == "x") return "!tw";
+    if (low.contains("linkedin")) return "!li";
+    if (low.contains("imessage")) return "!im";
+    if (low.contains("line")) return "!line";
+    if (low.contains("bluesky") || low.contains("bsky")) return "!bsky";
+    return QString();
+}
+
+QString Database::bridgeBotRoomKeyForAccount(const QString &accountID) const {
+    QString low = accountID.trimmed().toLower();
+    if (low.contains("whatsapp")) return "bridge_bot_room_e2ee_whatsapp";
+    if (low.contains("telegram")) return "bridge_bot_room_e2ee_telegram";
+    QString safe = low;
+    safe.replace(QRegExp("[^a-z0-9_-]"), "_");
+    return "bridge_bot_room_e2ee_" + safe;
+}
+
+QString Database::bridgeBotUserIdForAccount(const QString &accountID) const {
+    QString low = accountID.trimmed().toLower();
+    if (low.isEmpty() || low == "matrix" || low == "beeper") return QString();
+
+    // Self-hosted bridge names keep their exact prefix (e.g. sh-whatsapp -> @sh-whatsappbot:beeper.local)
+    if (low.startsWith("sh-")) {
+        return "@" + low + "bot:beeper.local";
+    }
+    if (low.contains("whatsapp")) return "@whatsappbot:beeper.local";
+    if (low.contains("telegram")) return "@telegrambot:beeper.local";
+    if (low.contains("signal")) return "@signalbot:beeper.local";
+    if (low.contains("instagram")) return "@instagrambot:beeper.local";
+    if (low.contains("facebook") || low.contains("messenger") || low == "meta") return "@facebookbot:beeper.local";
+    if (low.contains("googlechat") || low.contains("gchat")) return "@googlechatbot:beeper.local";
+    if (low.contains("gmessages") || low.contains("googlemessages") || low.contains("androidsms")) return "@gmessagesbot:beeper.local";
+    if (low.contains("discord")) return "@discordbot:beeper.local";
+    if (low.contains("slack")) return "@slackbot:beeper.local";
+    if (low.contains("twitter") || low == "x") return "@twitterbot:beeper.local";
+    if (low.contains("linkedin")) return "@linkedinbot:beeper.local";
+    if (low.contains("bluesky") || low.contains("bsky")) return "@blueskybot:beeper.local";
+    if (low.contains("imessage")) return "@imessagebot:beeper.local";
+    if (low.contains("line")) return "@linebot:beeper.local";
+    if (low.contains("irc") || low.contains("libera") || low.contains("heisenbridge")) return "@heisenbridge:beeper.local";
+
+    // Generic fallback: strip trailing "go" if present (e.g. "redditgo" -> "@redditbot:beeper.local")
+    QString base = low;
+    if (base.endsWith("go") && base.length() > 3) base.chop(2);
+    return "@" + base + "bot:beeper.local";
+}
+
 static bool matchesAccountForUserId(const QString &userId, const QString &accountID) {
     if (accountID.isEmpty()) return true;
     QString lowUid = userId.toLower();
@@ -4090,7 +4490,8 @@ QString Database::normalizePhoneE164(const QString &rawPhone) const {
     return QString();
 }
 
-QString Database::searchChatByPhone(const QString &searchTerm, const QString &accID) {
+QString Database::searchChatByPhone(const QString &searchTerm, const QString &accID, const QString &contactName) {
+    Q_UNUSED(contactName);
     QString trimmed = searchTerm.trimmed();
     if (trimmed.isEmpty()) return "";
 
@@ -4104,7 +4505,6 @@ QString Database::searchChatByPhone(const QString &searchTerm, const QString &ac
     QString targetE164 = (!isMatrixId && !isEmail) ? normalizePhoneE164(trimmed) : QString();
 
     if (!isMatrixId && !isEmail && targetE164.isEmpty()) {
-        qWarning() << "[SEARCH] searchChatByPhone: Invalid phone/identifier:" << trimmed;
         return "";
     }
 
@@ -4148,8 +4548,9 @@ QString Database::searchChatByPhone(const QString &searchTerm, const QString &ac
                         qDebug() << "[SEARCH] Exact email match ChatID:" << chatID;
                         return chatID;
                     }
-                } else {
-                    // Exact E.164 phone comparison only (never LIKE / substring / LID match)
+                } else if (!targetE164.isEmpty()) {
+                    // Exact E.164 phone comparison only — LID/unmatched numbers go to E2EE bridge bot start-chat
+                    // which always resolves the exact real bridged WhatsApp/Telegram/etc. portal room.
                     QString pPhoneFromId = extractPhoneFromMatrixUserId(pId);
                     QString pPhoneField = p.value("phoneNumber").toString().trimmed();
                     if (!pPhoneFromId.isEmpty() && normalizePhoneE164(pPhoneFromId) == targetE164) {
@@ -4396,6 +4797,23 @@ bool Database::initContext() {
             qCritical() << "Chats Tablo Olusturma Hatasi:" << q.lastError().text();
         } else {
             qDebug() << "Chats tablosu başarıyla hazırlandı.";
+            // Purge ONLY cached bridge bot management rooms (never real DM portals, which also include the bridge bot as a 3rd member!)
+            QSettings botSettings;
+            QStringList allKeys = botSettings.allKeys();
+            for (int ki = 0; ki < allKeys.size(); ++ki) {
+                if (allKeys.at(ki).startsWith("bridge_bot_room_")) {
+                    QString botRoomId = botSettings.value(allKeys.at(ki)).toString().trimmed();
+                    if (!botRoomId.isEmpty()) {
+                        QSqlQuery delQ(db);
+                        delQ.prepare("DELETE FROM chats WHERE id = ?");
+                        delQ.addBindValue(botRoomId);
+                        delQ.exec();
+                    }
+                }
+            }
+            q.exec("DELETE FROM chats WHERE type = 'single' AND ("
+                   "LOWER(title) LIKE '%bridge bot%' OR "
+                   "LOWER(title) LIKE '@%bot:%')");
         }
     }
 
@@ -4790,8 +5208,9 @@ void Database::createChat(const QString& accountID, const QString& participantID
     QString trimmedId = participantID.trimmed();
     QString lowAcc = accountID.toLower();
 
-    // 1. Direct Matrix user ID (@user:server) -> standard /_matrix/client/v3/createRoom
-    if (trimmedId.startsWith("@") && trimmedId.contains(":")) {
+    // 1. Direct native Matrix user ID (@user:server) — NEVER use raw createRoom for :beeper.local bridge ghosts!
+    bool isBridgeGhostMxid = trimmedId.startsWith("@") && trimmedId.endsWith(":beeper.local", Qt::CaseInsensitive);
+    if (trimmedId.startsWith("@") && trimmedId.contains(":") && !isBridgeGhostMxid) {
         QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
         while (base.endsWith('/')) base.chop(1);
         QUrl url(base + "/_matrix/client/v3/createRoom");
@@ -4815,40 +5234,57 @@ void Database::createChat(const QString& accountID, const QString& participantID
         qDebug() << "[DATABASE] Creating Matrix DM room with:" << trimmedId;
         ModernHttpReply* reply = m_modernHttp->post(url, jsonPayload, headers, 20);
         reply->setProperty("avatar", avatar);
+        reply->setProperty("accountID", accountID);
+        reply->setProperty("targetMxid", trimmedId);
         connect(reply, SIGNAL(finished()), this, SLOT(onCreateChatFinished()));
         return;
     }
 
-    // 2. WhatsApp / Telegram phone number (or Telegram @username):
-    //    Use exact E.164 normalization and resolve via bridge bot (@whatsappbot / @telegrambot)
-    //    so there is ZERO fuzzy/LIKE phone matching.
-    bool isWhatsApp = lowAcc.contains("whatsapp");
-    bool isTelegram = lowAcc.contains("telegram");
+    // 2. Bridged network identifier (phone number, @username, or :beeper.local ghost MXID):
+    //    Use the network's E2EE bridge bot ("!wa start-chat <identifier>") — never create unbridged Matrix rooms!
+    QString botUserId = bridgeBotUserIdForAccount(accountID);
+    if (!botUserId.isEmpty()) {
+        bool isWhatsApp = lowAcc.contains("whatsapp");
+        bool isTelegram = lowAcc.contains("telegram");
+        bool isSignal = lowAcc.contains("signal");
+        bool isSms = lowAcc.contains("gmessages") || lowAcc.contains("androidsms") || lowAcc.contains("imessage");
 
-    if (isWhatsApp || isTelegram) {
-        QString resolvedIdentifier;
-        if (isTelegram && trimmedId.startsWith("@") && !trimmedId.contains(":")) {
-            resolvedIdentifier = trimmedId;
-        } else {
-            resolvedIdentifier = normalizePhoneE164(trimmedId);
+        QString resolvedIdentifier = trimmedId;
+        if (isBridgeGhostMxid) {
+            // Extract remote ID after first '_' before ':' (e.g. @whatsapp_lid-12345:beeper.local -> lid-12345,
+            // @whatsapp_905536308001:beeper.local -> +905536308001)
+            int usIdx = trimmedId.indexOf('_');
+            int colonIdx = trimmedId.indexOf(':');
+            if (usIdx != -1 && colonIdx > usIdx + 1) {
+                QString rawRemote = trimmedId.mid(usIdx + 1, colonIdx - (usIdx + 1));
+                QString onlyDigits = normalizeDigitsOnly(rawRemote);
+                if (!onlyDigits.isEmpty() && onlyDigits.size() == rawRemote.size() && onlyDigits.size() >= 7 &&
+                    (isWhatsApp || isSignal || isSms)) {
+                    resolvedIdentifier = "+" + onlyDigits;
+                } else {
+                    resolvedIdentifier = rawRemote;
+                }
+            }
+        } else if ((isWhatsApp || isSignal || isSms || (isTelegram && !trimmedId.startsWith("@"))) && !trimmedId.contains("@")) {
+            QString e164 = normalizePhoneE164(trimmedId);
+            if (!e164.isEmpty()) resolvedIdentifier = e164;
         }
 
         if (resolvedIdentifier.isEmpty()) {
-            emit chatCreatedError(400, "Invalid phone number format: " + trimmedId);
+            emit chatCreatedError(400, "Invalid contact identifier: " + trimmedId);
             return;
         }
 
-        // Stop any previous bridge poll
         m_bridgePollTimer->stop();
         m_pendingBridgeChat = PendingBridgeChat();
         m_pendingBridgeChat.accountID = accountID;
-        m_pendingBridgeChat.botUserId = isWhatsApp ? "@whatsappbot:beeper.local" : "@telegrambot:beeper.local";
+        m_pendingBridgeChat.botUserId = botUserId;
         m_pendingBridgeChat.identifier = resolvedIdentifier;
         m_pendingBridgeChat.avatar = avatar;
         m_pendingBridgeChat.commandUsed = "start-chat";
         m_pendingBridgeChat.active = true;
 
-        QString cacheKey = isWhatsApp ? "bridge_bot_room_whatsapp" : "bridge_bot_room_telegram";
+        QString cacheKey = bridgeBotRoomKeyForAccount(accountID);
         QString cachedBotRoom = m_settings.value(cacheKey, "").toString().trimmed();
 
         qDebug() << "[DATABASE] Starting bridge chat on" << accountID
@@ -4858,7 +5294,11 @@ void Database::createChat(const QString& accountID, const QString& participantID
 
         if (!cachedBotRoom.isEmpty()) {
             m_pendingBridgeChat.botRoomId = cachedBotRoom;
-            sendBridgeBotCommand(cachedBotRoom, m_pendingBridgeChat.commandUsed + " " + resolvedIdentifier);
+            QString prefix = bridgeCommandPrefixForAccount(accountID);
+            QString fullCmd = prefix.isEmpty()
+                ? (m_pendingBridgeChat.commandUsed + " " + resolvedIdentifier)
+                : (prefix + " " + m_pendingBridgeChat.commandUsed + " " + resolvedIdentifier);
+            sendBridgeBotCommand(cachedBotRoom, fullCmd);
         } else {
             createBridgeBotRoom();
         }
@@ -4866,7 +5306,7 @@ void Database::createChat(const QString& accountID, const QString& participantID
     }
 
     qWarning() << "[DATABASE] createChat: Unsupported new-chat network for raw identifier:" << trimmedId << "account:" << accountID;
-    emit chatCreatedError(400, "Starting a new chat by phone/email is currently supported for WhatsApp and Telegram.");
+    emit chatCreatedError(400, "Could not start a new chat with this contact on " + accountID + ".");
 }
 
 void Database::createBridgeBotRoom() {
@@ -4888,11 +5328,22 @@ void Database::createBridgeBotRoom() {
     inviteList.append(m_pendingBridgeChat.botUserId);
     payload["invite"] = inviteList;
 
+    // Beeper Cloud bridges require E2EE rooms ("cloud bridges aren't allowed to send unencrypted messages")
+    QVariantMap encContent;
+    encContent["algorithm"] = "m.megolm.v1.aes-sha2";
+    QVariantMap encEvent;
+    encEvent["type"] = "m.room.encryption";
+    encEvent["state_key"] = "";
+    encEvent["content"] = encContent;
+    QVariantList initialState;
+    initialState.append(encEvent);
+    payload["initial_state"] = initialState;
+
     QByteArray jsonPayload;
     bb::data::JsonDataAccess jda;
     jda.saveToBuffer(payload, &jsonPayload);
 
-    qDebug() << "[DATABASE] Creating bridge management room with:" << m_pendingBridgeChat.botUserId;
+    qDebug() << "[DATABASE] Creating E2EE bridge management room with:" << m_pendingBridgeChat.botUserId;
     ModernHttpReply *reply = m_modernHttp->post(url, jsonPayload, headers, 20);
     connect(reply, SIGNAL(finished()), this, SLOT(onBridgeBotRoomCreated()));
 }
@@ -4924,17 +5375,89 @@ void Database::onBridgeBotRoomCreated() {
     }
 
     m_pendingBridgeChat.botRoomId = roomId;
-    QString cacheKey = m_pendingBridgeChat.accountID.toLower().contains("whatsapp")
-        ? "bridge_bot_room_whatsapp" : "bridge_bot_room_telegram";
+    QString cacheKey = bridgeBotRoomKeyForAccount(m_pendingBridgeChat.accountID);
     m_settings.setValue(cacheKey, roomId);
     m_settings.sync();
 
-    qDebug() << "[DATABASE] Bridge bot room created:" << roomId;
-    sendBridgeBotCommand(roomId, m_pendingBridgeChat.commandUsed + " " + m_pendingBridgeChat.identifier);
+    qDebug() << "[DATABASE] E2EE bridge bot room created:" << roomId << "- waiting 1.2s for bot join...";
+    QTimer::singleShot(1200, this, SLOT(sendPendingBridgeBotCommand()));
+}
+
+void Database::sendPendingBridgeBotCommand() {
+    if (!m_pendingBridgeChat.active || m_pendingBridgeChat.botRoomId.isEmpty()) return;
+    QString prefix = bridgeCommandPrefixForAccount(m_pendingBridgeChat.accountID);
+    QString fullCmd = prefix.isEmpty()
+        ? (m_pendingBridgeChat.commandUsed + " " + m_pendingBridgeChat.identifier)
+        : (prefix + " " + m_pendingBridgeChat.commandUsed + " " + m_pendingBridgeChat.identifier);
+    sendBridgeBotCommand(m_pendingBridgeChat.botRoomId, fullCmd);
+}
+
+void Database::muteBridgeBotRoom(const QString &botRoomId) {
+    if (botRoomId.isEmpty() || m_accessToken.isEmpty() || !m_modernHttp) return;
+    QString mutedKey = "bridge_bot_room_muted_" + botRoomId;
+    if (m_settings.value(mutedKey, false).toBool()) return;
+
+    m_settings.setValue(mutedKey, true);
+    m_settings.sync();
+
+    QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
+    while (base.endsWith('/')) base.chop(1);
+    QString encRoom = QString::fromLatin1(QUrl::toPercentEncoding(botRoomId));
+
+    QMap<QString, QString> headers;
+    headers["Authorization"] = "Bearer " + m_accessToken;
+    headers["Content-Type"] = "application/json";
+    headers["Accept"] = "application/json";
+
+    // 1. Mute notifications globally on all Matrix/Beeper clients (Desktop, Mobile, Windows)
+    QUrl pushUrl = QUrl::fromEncoded((base + "/_matrix/client/v3/pushrules/global/room/" + encRoom).toUtf8());
+    ModernHttpReply *r1 = m_modernHttp->put(pushUrl, QByteArray("{\"actions\":[]}"), headers, 15);
+    if (r1) connect(r1, SIGNAL(finished()), r1, SLOT(deleteLater()));
+
+    // 2. Mark room as m.lowpriority so it stays out of the way in Beeper Desktop
+    QString selfId = m_beeperAuth ? m_beeperAuth->userId() : QString();
+    if (!selfId.isEmpty()) {
+        QString encUser = QString::fromLatin1(QUrl::toPercentEncoding(selfId));
+        QUrl tagUrl = QUrl::fromEncoded((base + "/_matrix/client/v3/user/" + encUser + "/rooms/" + encRoom + "/tags/m.lowpriority").toUtf8());
+        ModernHttpReply *r2 = m_modernHttp->put(tagUrl, QByteArray("{\"order\":1.0}"), headers, 15);
+        if (r2) connect(r2, SIGNAL(finished()), r2, SLOT(deleteLater()));
+    }
+    qDebug() << "[DATABASE] Muted & deprioritized bridge bot room globally:" << botRoomId;
+}
+
+void Database::markBridgeBotEventRead(const QString &botRoomId, const QString &eventId) {
+    if (botRoomId.isEmpty() || eventId.isEmpty() || m_accessToken.isEmpty() || !m_modernHttp) return;
+    QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
+    while (base.endsWith('/')) base.chop(1);
+    QString encRoom = QString::fromLatin1(QUrl::toPercentEncoding(botRoomId));
+    QString encEv = QString::fromLatin1(QUrl::toPercentEncoding(eventId));
+    QUrl url = QUrl::fromEncoded((base + "/_matrix/client/v3/rooms/" + encRoom + "/receipt/m.read/" + encEv).toUtf8());
+
+    QMap<QString, QString> headers;
+    headers["Authorization"] = "Bearer " + m_accessToken;
+    headers["Content-Type"] = "application/json";
+    headers["Accept"] = "application/json";
+
+    ModernHttpReply *r = m_modernHttp->post(url, QByteArray("{}"), headers, 15);
+    if (r) connect(r, SIGNAL(finished()), r, SLOT(deleteLater()));
 }
 
 void Database::sendBridgeBotCommand(const QString &botRoomId, const QString &commandText) {
     if (!m_pendingBridgeChat.active || !m_modernHttp || botRoomId.isEmpty()) return;
+
+    muteBridgeBotRoom(botRoomId);
+
+    m_pendingBridgeChat.sentTimestampMs = QDateTime::currentMSecsSinceEpoch() - 2000;
+    m_pendingBridgeChat.pollCount = 0;
+
+    if (m_matrixSync && m_matrixCrypto) {
+        QString pendingId = "bridge_cmd_" + QString::number(QDateTime::currentMSecsSinceEpoch());
+        m_pendingBridgeChat.pendingMsgId = pendingId;
+        qDebug() << "[DATABASE] Sending E2EE bridge bot command:" << commandText << "to room:" << botRoomId;
+        m_matrixSync->sendMessage(botRoomId, pendingId, commandText);
+        // Polling starts in onMatrixMessageSent() once the encrypted event is actually sent
+        return;
+    }
 
     QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
     while (base.endsWith('/')) base.chop(1);
@@ -4955,8 +5478,7 @@ void Database::sendBridgeBotCommand(const QString &botRoomId, const QString &com
     bb::data::JsonDataAccess jda;
     jda.saveToBuffer(payload, &jsonPayload);
 
-    m_pendingBridgeChat.sentTimestampMs = QDateTime::currentMSecsSinceEpoch() - 2000;
-    qDebug() << "[DATABASE] Sending bridge bot command:" << commandText << "to room:" << botRoomId;
+    qDebug() << "[DATABASE] Sending plaintext bridge bot command:" << commandText << "to room:" << botRoomId;
     ModernHttpReply *reply = m_modernHttp->put(url, jsonPayload, headers, 20);
     connect(reply, SIGNAL(finished()), this, SLOT(onBridgeCommandSent()));
 }
@@ -4966,17 +5488,19 @@ void Database::onBridgeCommandSent() {
     if (!reply) return;
 
     int status = reply->statusCode();
+    QByteArray respBody = reply->readAll();
     QString errStr = reply->errorString();
     bool hasErr = reply->hasError();
     reply->deleteLater();
 
     if (!m_pendingBridgeChat.active) return;
 
+    qDebug() << "[DATABASE] onBridgeCommandSent HTTP:" << status << "err:" << errStr << "body:" << respBody.left(400);
+
     if ((status == 403 || status == 404) && !m_pendingBridgeChat.retriedFreshRoom) {
         qWarning() << "[DATABASE] Cached bridge bot room rejected (HTTP" << status << "), creating fresh room...";
         m_pendingBridgeChat.retriedFreshRoom = true;
-        QString cacheKey = m_pendingBridgeChat.accountID.toLower().contains("whatsapp")
-            ? "bridge_bot_room_whatsapp" : "bridge_bot_room_telegram";
+        QString cacheKey = bridgeBotRoomKeyForAccount(m_pendingBridgeChat.accountID);
         m_settings.remove(cacheKey);
         m_settings.sync();
         createBridgeBotRoom();
@@ -4985,7 +5509,14 @@ void Database::onBridgeCommandSent() {
 
     if (hasErr || status < 200 || status >= 300) {
         m_pendingBridgeChat.active = false;
-        emit chatCreatedError(status, errStr.isEmpty() ? QString("Failed to send bridge command (HTTP %1)").arg(status) : errStr);
+        QString detail = errStr;
+        if (!respBody.isEmpty()) {
+            bb::data::JsonDataAccess jda;
+            QString matrixErr = jda.loadFromBuffer(respBody).toMap().value("error").toString().trimmed();
+            if (!matrixErr.isEmpty()) detail = QString("HTTP %1: %2").arg(status).arg(matrixErr);
+            else detail = QString("HTTP %1: %2").arg(status).arg(QString::fromUtf8(respBody.left(200)));
+        }
+        emit chatCreatedError(status, detail.isEmpty() ? QString("Failed to send bridge command (HTTP %1)").arg(status) : detail);
         return;
     }
 
@@ -5000,17 +5531,20 @@ void Database::pollBridgeBotReply() {
     }
 
     m_pendingBridgeChat.pollCount++;
-    if (m_pendingBridgeChat.pollCount > 12) {
+    if (m_pendingBridgeChat.pollCount > 16) {
         m_bridgePollTimer->stop();
         m_pendingBridgeChat.active = false;
         emit chatCreatedError(408, "Bridge did not respond in time. Please check the phone number and try again.");
         return;
     }
 
+    // Trigger incremental /sync so incoming to_device Megolm room keys from the bridge bot are imported immediately
+    performPeriodicSync();
+
     QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
     while (base.endsWith('/')) base.chop(1);
     QString encRoom = QString::fromLatin1(QUrl::toPercentEncoding(m_pendingBridgeChat.botRoomId));
-    QUrl url = QUrl::fromEncoded((base + "/_matrix/client/v3/rooms/" + encRoom + "/messages?dir=b&limit=6").toUtf8());
+    QUrl url = QUrl::fromEncoded((base + "/_matrix/client/v3/rooms/" + encRoom + "/messages?dir=b&limit=8").toUtf8());
 
     QMap<QString, QString> headers;
     headers["Authorization"] = "Bearer " + m_accessToken;
@@ -5039,7 +5573,7 @@ void Database::onBridgeBotMessagesFetched() {
 
     for (int i = 0; i < chunk.size(); ++i) {
         QVariantMap ev = chunk.at(i).toMap();
-        if (ev.value("type").toString() != "m.room.message") continue;
+        QString evType = ev.value("type").toString();
         QString senderId = ev.value("sender").toString();
         if (senderId.compare(m_pendingBridgeChat.botUserId, Qt::CaseInsensitive) != 0) continue;
 
@@ -5047,9 +5581,28 @@ void Database::onBridgeBotMessagesFetched() {
         if (tsMs < m_pendingBridgeChat.sentTimestampMs) continue;
 
         QVariantMap content = ev.value("content").toMap();
+        if (evType == "m.room.encrypted" && m_matrixCrypto) {
+            QVariantMap decrypted = m_matrixCrypto->decryptMegolmEvent(m_pendingBridgeChat.botRoomId, content);
+            if (decrypted.isEmpty()) {
+                qDebug() << "[DATABASE] Bridge bot encrypted reply waiting for Megolm key...";
+                continue;
+            }
+            evType = decrypted.value("type").toString();
+            content = decrypted.value("content").toMap();
+        }
+        if (evType != "m.room.message") continue;
+
         QString msgBody = content.value("body").toString().trimmed();
         QString formattedBody = QUrl::fromPercentEncoding(content.value("formatted_body").toString().toUtf8());
+        QString lowBody = msgBody.toLower();
+        QString botEvId = ev.value("event_id").toString();
+        if (!botEvId.isEmpty()) markBridgeBotEventRead(m_pendingBridgeChat.botRoomId, botEvId);
         qDebug() << "[DATABASE] Bridge bot reply:" << msgBody;
+
+        // Ignore the bridge bot's automatic welcome greeting sent upon joining a new room
+        if (lowBody.contains("bridge bot") || lowBody.contains("for help") || lowBody.startsWith("hello, i'm")) {
+            continue;
+        }
 
         // 1. Look for a Matrix room ID in formatted_body or body
         QString foundRoomId;
@@ -5083,13 +5636,16 @@ void Database::onBridgeBotMessagesFetched() {
         }
 
         // 2. If bridge doesn't recognize "start-chat", automatically fallback once to "pm"
-        QString lowBody = msgBody.toLower();
         if (lowBody.contains("unknown command") && !m_pendingBridgeChat.retriedWithPm) {
             m_bridgePollTimer->stop();
             m_pendingBridgeChat.retriedWithPm = true;
             m_pendingBridgeChat.commandUsed = "pm";
             qDebug() << "[DATABASE] Retrying bridge bot with 'pm' command...";
-            sendBridgeBotCommand(m_pendingBridgeChat.botRoomId, "pm " + m_pendingBridgeChat.identifier);
+            QString prefix = bridgeCommandPrefixForAccount(m_pendingBridgeChat.accountID);
+            QString fullCmd = prefix.isEmpty()
+                ? ("pm " + m_pendingBridgeChat.identifier)
+                : (prefix + " pm " + m_pendingBridgeChat.identifier);
+            sendBridgeBotCommand(m_pendingBridgeChat.botRoomId, fullCmd);
             return;
         }
 
@@ -5113,9 +5669,16 @@ void Database::onBridgeRoomJoined() {
 
     if (!m_pendingBridgeChat.active) return;
     QString avatar = m_pendingBridgeChat.avatar;
+    QString accId = m_pendingBridgeChat.accountID;
+    QString digits = normalizeDigitsOnly(m_pendingBridgeChat.identifier);
     m_pendingBridgeChat.active = false;
 
     qDebug() << "[DATABASE] Joined bridge room:" << roomId << "HTTP:" << status;
+
+    if (!accId.isEmpty() && digits.size() >= 7 && !roomId.isEmpty()) {
+        m_settings.setValue("phone_dm_cache/" + accId.toLower() + "_" + digits, roomId);
+        m_settings.sync();
+    }
 
     bb::data::JsonDataAccess jda;
     QVariantMap outMap;
@@ -5133,12 +5696,15 @@ void Database::onCreateChatFinished()
     if (!reply) return;
 
     QString avatar = reply->property("avatar").toString();
+    QString accountID = reply->property("accountID").toString();
+    QString targetMxid = reply->property("targetMxid").toString();
+    QString phoneDigits = reply->property("phoneDigits").toString();
     int statusCode = reply->statusCode();
     QByteArray responseData = reply->readAll();
     QString errStr = reply->errorString();
     reply->deleteLater();
 
-    qDebug() << "[DATABASE] onCreateChatFinished HTTP:" << statusCode << "err:" << errStr;
+    qDebug() << "[DATABASE] onCreateChatFinished HTTP:" << statusCode << "err:" << errStr << "body:" << responseData.left(300);
 
     if (!reply->hasError() && statusCode >= 200 && statusCode < 300) {
         bb::data::JsonDataAccess jda;
@@ -5155,7 +5721,14 @@ void Database::onCreateChatFinished()
         }
     }
 
-    emit chatCreatedError(statusCode, errStr.isEmpty() ? QString::fromUtf8(responseData) : errStr);
+    QString friendlyErr = errStr;
+    if (!responseData.isEmpty()) {
+        bb::data::JsonDataAccess jda;
+        QString matrixErr = jda.loadFromBuffer(responseData).toMap().value("error").toString().trimmed();
+        if (!matrixErr.isEmpty()) friendlyErr = matrixErr;
+        else if (friendlyErr.isEmpty()) friendlyErr = QString::fromUtf8(responseData);
+    }
+    emit chatCreatedError(statusCode, friendlyErr);
 }
 
 void Database::uploadAssetAndSend(const QString &filePath, const QString &accountID, const QString &chatID, const QString &text, const QString &pendingMsgID, const QString &replyToMessageID) {
@@ -5262,7 +5835,7 @@ void Database::uploadAssetAndSend(const QString &filePath, const QString &accoun
 
     qDebug() << "[DATABASE] Uploading E2EE media to Matrix:" << originalFileName
              << "mime:" << mimeType << "bytes:" << uploadBytes.size() << "dim:" << imgW << "x" << imgH;
-    emit downloadProgress(pendingMsgID, 30);
+    emit downloadProgress(pendingMsgID, 5);
 
     ModernHttpReply *reply = m_modernHttp->post(url, uploadBytes, headers, 120);
     reply->setProperty("accountID", accountID);
@@ -5278,18 +5851,20 @@ void Database::uploadAssetAndSend(const QString &filePath, const QString &accoun
     reply->setProperty("encryptedFileObj", encryptedFileObj);
     reply->setProperty("originalFilePath", cleanFilePath);
 
+    connect(reply, SIGNAL(uploadProgress(qint64,qint64)), this, SLOT(onUploadProgress(qint64,qint64)));
     connect(reply, SIGNAL(finished()), this, SLOT(onAssetUploadFinished()));
 }
 
 void Database::onUploadProgress(qint64 bytesSent, qint64 bytesTotal) {
-    QNetworkReply *reply = qobject_cast<QNetworkReply *>(sender());
+    QObject *reply = sender();
     if (!reply) return;
 
     if (bytesTotal > 0) {
         QString pendingMsgID = reply->property("pendingMsgID").toString();
         if (pendingMsgID.isEmpty()) return;
 
-        int progress = (int)((bytesSent * 100) / bytesTotal);
+        int progress = 5 + (int)((bytesSent * 90) / bytesTotal);
+        if (progress > 95) progress = 95;
         emit downloadProgress(pendingMsgID, progress);
     }
 }
@@ -5473,7 +6048,7 @@ QString Database::stopAndSendVoiceRecording(const QString &accountID, const QStr
     headers["Content-Type"] = "application/octet-stream";
 
     qDebug() << "[VOICE] Uploading E2EE Ogg Opus voice note, bytes:" << encryptedBytes.size() << "durMs:" << durationMs;
-    emit downloadProgress(pendingMsgID, 30);
+    emit downloadProgress(pendingMsgID, 5);
 
     ModernHttpReply *reply = m_modernHttp->post(url, encryptedBytes, headers, 120);
     reply->setProperty("accountID", accountID);
@@ -5492,6 +6067,7 @@ QString Database::stopAndSendVoiceRecording(const QString &accountID, const QStr
     reply->setProperty("durationMs", durationMs);
     reply->setProperty("waveform", waveform);
 
+    connect(reply, SIGNAL(uploadProgress(qint64,qint64)), this, SLOT(onUploadProgress(qint64,qint64)));
     connect(reply, SIGNAL(finished()), this, SLOT(onAssetUploadFinished()));
     return "file://" + wavPath;
 }
@@ -6758,9 +7334,26 @@ void Database::searchContacts(const QString &accountID, const QString &cursor, c
     m_searchRequestId++;
     int currentRequestId = m_searchRequestId;
 
+    m_bridgeSearchTimer->stop();
+    m_pendingBridgeSearch.active = false;
+
+    QString trimmedQuery = searchQuery.trimmed();
+    if (trimmedQuery.isEmpty()) {
+        emit searchContactsFinished();
+        return;
+    }
+
     if (m_accessToken.isEmpty() || !m_modernHttp) {
         qWarning() << "[DATABASE] searchContacts: Not logged in or HTTP client unavailable, falling back to local DB.";
         emit searchContactsFinished();
+        return;
+    }
+
+    // Bridged networks (WhatsApp, Telegram, Signal, Instagram, Facebook, Google Chat, etc.):
+    // Query the network's bridge bot via the single cached E2EE bot room ("!wa search <query>").
+    QString botUserId = bridgeBotUserIdForAccount(accountID);
+    if (!botUserId.isEmpty() && m_matrixSync && m_matrixCrypto) {
+        startBridgeSearch(accountID, trimmedQuery, currentRequestId);
         return;
     }
 
@@ -6774,14 +7367,14 @@ void Database::searchContacts(const QString &accountID, const QString &cursor, c
     headers["Accept"] = "application/json";
 
     QVariantMap payload;
-    payload["search_term"] = searchQuery.trimmed();
+    payload["search_term"] = trimmedQuery;
     payload["limit"] = 50;
 
     QByteArray body;
     bb::data::JsonDataAccess jda;
     jda.saveToBuffer(payload, &body);
 
-    qDebug() << "[DATABASE] Matrix user_directory/search for account:" << accountID << "query:" << searchQuery;
+    qDebug() << "[DATABASE] Matrix user_directory/search for account:" << accountID << "query:" << trimmedQuery;
     ModernHttpReply *reply = m_modernHttp->post(url, body, headers, 30);
     if (!reply) {
         emit searchContactsFinished();
@@ -6790,11 +7383,495 @@ void Database::searchContacts(const QString &accountID, const QString &cursor, c
 
     reply->setProperty("requestId", currentRequestId);
     reply->setProperty("accountID", accountID);
-    reply->setProperty("searchQuery", searchQuery);
+    reply->setProperty("searchQuery", trimmedQuery);
 
     connect(reply, SIGNAL(finished()), this, SLOT(onContactsFetched()));
 }
 
+struct ParsedBridgeContact {
+    QString remoteId;
+    QString mxid;
+    QString displayName;
+    QString dmRoomId;
+};
+
+void Database::startBridgeSearch(const QString &accountID, const QString &query, int requestId) {
+    QString botUserId = bridgeBotUserIdForAccount(accountID);
+    if (botUserId.isEmpty() || !m_modernHttp || !m_matrixSync || !m_matrixCrypto) {
+        emit searchContactsFinished();
+        return;
+    }
+
+    m_bridgeSearchTimer->stop();
+    m_pendingBridgeSearch = PendingBridgeSearch();
+    m_pendingBridgeSearch.requestId = requestId;
+    m_pendingBridgeSearch.accountID = accountID;
+    m_pendingBridgeSearch.botUserId = botUserId;
+    m_pendingBridgeSearch.query = query;
+    m_pendingBridgeSearch.commandUsed = "search";
+    m_pendingBridgeSearch.active = true;
+    m_lastBridgeSearchQuery = query;
+    m_lastBridgeSearchIds.clear();
+
+    QString cacheKey = bridgeBotRoomKeyForAccount(accountID);
+    QString cachedBotRoom = m_settings.value(cacheKey, "").toString().trimmed();
+
+    qDebug() << "[DATABASE] E2EE bridge contact search on" << accountID
+             << "via" << botUserId
+             << "query:" << query
+             << "cachedBotRoom:" << cachedBotRoom;
+
+    if (!cachedBotRoom.isEmpty()) {
+        m_pendingBridgeSearch.botRoomId = cachedBotRoom;
+        sendPendingBridgeSearchCommand();
+    } else {
+        createBridgeSearchBotRoom();
+    }
+}
+
+void Database::createBridgeSearchBotRoom() {
+    if (!m_pendingBridgeSearch.active || !m_modernHttp) return;
+
+    QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
+    while (base.endsWith('/')) base.chop(1);
+    QUrl url(base + "/_matrix/client/v3/createRoom");
+
+    QMap<QString, QString> headers;
+    headers["Authorization"] = "Bearer " + m_accessToken;
+    headers["Content-Type"] = "application/json";
+    headers["Accept"] = "application/json";
+
+    QVariantMap payload;
+    payload["is_direct"] = true;
+    payload["preset"] = "trusted_private_chat";
+    QVariantList inviteList;
+    inviteList.append(m_pendingBridgeSearch.botUserId);
+    payload["invite"] = inviteList;
+
+    QVariantMap encContent;
+    encContent["algorithm"] = "m.megolm.v1.aes-sha2";
+    QVariantMap encEvent;
+    encEvent["type"] = "m.room.encryption";
+    encEvent["state_key"] = "";
+    encEvent["content"] = encContent;
+    QVariantList initialState;
+    initialState.append(encEvent);
+    payload["initial_state"] = initialState;
+
+    QByteArray jsonPayload;
+    bb::data::JsonDataAccess jda;
+    jda.saveToBuffer(payload, &jsonPayload);
+
+    qDebug() << "[DATABASE] Creating E2EE bridge search room with:" << m_pendingBridgeSearch.botUserId;
+    ModernHttpReply *reply = m_modernHttp->post(url, jsonPayload, headers, 20);
+    if (!reply) {
+        m_pendingBridgeSearch.active = false;
+        emit searchContactsFinished();
+        return;
+    }
+    reply->setProperty("requestId", m_pendingBridgeSearch.requestId);
+    connect(reply, SIGNAL(finished()), this, SLOT(onBridgeSearchBotRoomCreated()));
+}
+
+void Database::onBridgeSearchBotRoomCreated() {
+    ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
+    if (!reply) return;
+
+    int reqId = reply->property("requestId").toInt();
+    int status = reply->statusCode();
+    QByteArray body = reply->readAll();
+    bool hasErr = reply->hasError();
+    reply->deleteLater();
+
+    if (!m_pendingBridgeSearch.active || reqId != m_searchRequestId) return;
+
+    if (hasErr || status < 200 || status >= 300) {
+        qWarning() << "[DATABASE] E2EE bridge search room creation failed HTTP" << status;
+        m_pendingBridgeSearch.active = false;
+        emit searchContactsFinished();
+        return;
+    }
+
+    bb::data::JsonDataAccess jda;
+    QString roomId = jda.loadFromBuffer(body).toMap().value("room_id").toString();
+    if (roomId.isEmpty()) {
+        m_pendingBridgeSearch.active = false;
+        emit searchContactsFinished();
+        return;
+    }
+
+    m_pendingBridgeSearch.botRoomId = roomId;
+    QString cacheKey = bridgeBotRoomKeyForAccount(m_pendingBridgeSearch.accountID);
+    m_settings.setValue(cacheKey, roomId);
+    m_settings.sync();
+
+    qDebug() << "[DATABASE] E2EE bridge search room created:" << roomId << "- waiting 1.2s for bot join...";
+    QTimer::singleShot(1200, this, SLOT(sendPendingBridgeSearchCommand()));
+}
+
+void Database::sendPendingBridgeSearchCommand() {
+    if (!m_pendingBridgeSearch.active || m_pendingBridgeSearch.botRoomId.isEmpty() ||
+        m_pendingBridgeSearch.requestId != m_searchRequestId) {
+        return;
+    }
+    QString prefix = bridgeCommandPrefixForAccount(m_pendingBridgeSearch.accountID);
+    QString fullCmd = prefix.isEmpty()
+        ? (m_pendingBridgeSearch.commandUsed + " " + m_pendingBridgeSearch.query)
+        : (prefix + " " + m_pendingBridgeSearch.commandUsed + " " + m_pendingBridgeSearch.query);
+    sendBridgeSearchCommand(m_pendingBridgeSearch.botRoomId, fullCmd);
+}
+
+void Database::sendBridgeSearchCommand(const QString &botRoomId, const QString &commandText) {
+    if (!m_pendingBridgeSearch.active || !m_matrixSync || !m_matrixCrypto || botRoomId.isEmpty()) return;
+
+    muteBridgeBotRoom(botRoomId);
+
+    QString pendingId = "bridge_srch_" + QString::number(QDateTime::currentMSecsSinceEpoch());
+    m_pendingBridgeSearch.pendingMsgId = pendingId;
+    m_pendingBridgeSearch.sentTimestampMs = QDateTime::currentMSecsSinceEpoch() - 2000;
+    m_pendingBridgeSearch.pollCount = 0;
+
+    qDebug() << "[DATABASE] Sending E2EE bridge search command:" << commandText << "to room:" << botRoomId;
+    m_matrixSync->sendMessage(botRoomId, pendingId, commandText);
+}
+
+void Database::pollBridgeSearchReply() {
+    if (!m_pendingBridgeSearch.active || !m_modernHttp || m_pendingBridgeSearch.requestId != m_searchRequestId) {
+        m_bridgeSearchTimer->stop();
+        return;
+    }
+
+    m_pendingBridgeSearch.pollCount++;
+    if (m_pendingBridgeSearch.pollCount > 12) {
+        qWarning() << "[DATABASE] E2EE bridge contact search timed out for" << m_pendingBridgeSearch.accountID;
+        m_bridgeSearchTimer->stop();
+        m_pendingBridgeSearch.active = false;
+        emit searchContactsFinished();
+        return;
+    }
+
+    performPeriodicSync();
+
+    QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
+    while (base.endsWith('/')) base.chop(1);
+    QString encRoom = QString::fromLatin1(QUrl::toPercentEncoding(m_pendingBridgeSearch.botRoomId));
+    QUrl url = QUrl::fromEncoded((base + "/_matrix/client/v3/rooms/" + encRoom + "/messages?dir=b&limit=8").toUtf8());
+
+    QMap<QString, QString> headers;
+    headers["Authorization"] = "Bearer " + m_accessToken;
+    headers["Accept"] = "application/json";
+
+    ModernHttpReply *reply = m_modernHttp->get(url, headers, 15);
+    if (!reply) return;
+    reply->setProperty("requestId", m_pendingBridgeSearch.requestId);
+    connect(reply, SIGNAL(finished()), this, SLOT(onBridgeSearchMessagesFetched()));
+}
+
+void Database::onBridgeSearchMessagesFetched() {
+    ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
+    if (!reply) return;
+
+    int reqId = reply->property("requestId").toInt();
+    int status = reply->statusCode();
+    QByteArray body = reply->readAll();
+    bool hasErr = reply->hasError();
+    reply->deleteLater();
+
+    if (!m_pendingBridgeSearch.active || reqId != m_searchRequestId) return;
+    if (hasErr || status < 200 || status >= 300 || body.isEmpty()) return;
+
+    bb::data::JsonDataAccess jda;
+    QVariantList chunk = jda.loadFromBuffer(body).toMap().value("chunk").toList();
+
+    for (int i = 0; i < chunk.size(); ++i) {
+        QVariantMap ev = chunk.at(i).toMap();
+        QString evType = ev.value("type").toString();
+        QString senderId = ev.value("sender").toString();
+        if (senderId.compare(m_pendingBridgeSearch.botUserId, Qt::CaseInsensitive) != 0) continue;
+
+        qint64 tsMs = ev.value("origin_server_ts").toLongLong();
+        if (tsMs < m_pendingBridgeSearch.sentTimestampMs) continue;
+
+        QVariantMap content = ev.value("content").toMap();
+        if (evType == "m.room.encrypted" && m_matrixCrypto) {
+            QVariantMap decrypted = m_matrixCrypto->decryptMegolmEvent(m_pendingBridgeSearch.botRoomId, content);
+            if (decrypted.isEmpty()) {
+                qDebug() << "[DATABASE] Bridge search encrypted reply waiting for Megolm key...";
+                continue;
+            }
+            evType = decrypted.value("type").toString();
+            content = decrypted.value("content").toMap();
+        }
+        if (evType != "m.room.message") continue;
+
+        QString msgBody = content.value("body").toString().trimmed();
+        QString formattedBody = content.value("formatted_body").toString().trimmed();
+        QString lowBody = msgBody.toLower();
+        QString botEvId = ev.value("event_id").toString();
+        if (!botEvId.isEmpty()) markBridgeBotEventRead(m_pendingBridgeSearch.botRoomId, botEvId);
+
+        if (lowBody.contains("bridge bot") || lowBody.contains("for help") || lowBody.startsWith("hello, i'm")) {
+            continue;
+        }
+
+        qDebug() << "[DATABASE] Bridge search reply (" << m_pendingBridgeSearch.commandUsed << "):" << msgBody.left(350);
+
+        QList<ParsedBridgeContact> parsed;
+        QRegExp codeRe("<code>([^<]+)</code>");
+        QRegExp linkRe("<a\\s+[^>]*href=[\"']https://matrix\\.to/#/([^\"']+)[\"'][^>]*>([^<]*)</a>");
+        QRegExp backtickRe("`([^`]+)`");
+        QRegExp mxidRe("(@[A-Za-z0-9._=/-]+:[A-Za-z0-9.-]+)");
+        QRegExp roomRe("(![A-Za-z0-9._=-]+:[A-Za-z0-9.-]+)");
+
+        // 1. Parse HTML formatted_body
+        if (!formattedBody.isEmpty()) {
+            QStringList segments;
+            if (formattedBody.contains("<li>", Qt::CaseInsensitive)) {
+                QRegExp liRe("<li>(.*)</li>");
+                liRe.setMinimal(true);
+                int pos = 0;
+                while ((pos = liRe.indexIn(formattedBody, pos)) != -1) {
+                    segments << liRe.cap(1);
+                    pos += liRe.matchedLength();
+                }
+            } else if (lowBody.startsWith("found ")) {
+                segments << formattedBody;
+            }
+
+            for (int s = 0; s < segments.size(); ++s) {
+                const QString &seg = segments.at(s);
+                ParsedBridgeContact c;
+                if (codeRe.indexIn(seg) != -1) {
+                    c.remoteId = decodeBasicHtmlEntities(codeRe.cap(1)).trimmed();
+                }
+                int lpos = 0;
+                while ((lpos = linkRe.indexIn(seg, lpos)) != -1) {
+                    QString target = QUrl::fromPercentEncoding(linkRe.cap(1).toUtf8()).trimmed();
+                    QString label = decodeBasicHtmlEntities(linkRe.cap(2)).trimmed();
+                    if (target.startsWith("@") && c.mxid.isEmpty()) {
+                        c.mxid = target;
+                        if (!label.isEmpty()) c.displayName = label;
+                    } else if (target.startsWith("!") && target != m_pendingBridgeSearch.botRoomId && c.dmRoomId.isEmpty()) {
+                        c.dmRoomId = target;
+                    }
+                    lpos += linkRe.matchedLength();
+                }
+                if (c.displayName.isEmpty()) {
+                    int slashIdx = seg.indexOf(" / ");
+                    if (slashIdx != -1) {
+                        QString afterSlash = seg.mid(slashIdx + 3);
+                        int dmIdx = afterSlash.indexOf(" - DM portal:");
+                        if (dmIdx != -1) afterSlash = afterSlash.left(dmIdx);
+                        afterSlash.remove(QRegExp("<[^>]*>"));
+                        c.displayName = decodeBasicHtmlEntities(afterSlash).trimmed();
+                    }
+                }
+                if (!c.mxid.isEmpty() || !c.remoteId.isEmpty()) {
+                    parsed.append(c);
+                }
+            }
+        }
+
+        // 2. Plain body fallback
+        if (parsed.isEmpty() && !msgBody.isEmpty()) {
+            QStringList lines = msgBody.split('\n', QString::SkipEmptyParts);
+            for (int li = 0; li < lines.size(); ++li) {
+                QString line = lines.at(li).trimmed();
+                if (line.startsWith("* ") || line.startsWith("- ") || line.toLower().startsWith("found ")) {
+                    ParsedBridgeContact c;
+                    if (backtickRe.indexIn(line) != -1) c.remoteId = backtickRe.cap(1).trimmed();
+                    QString decodedLine = QUrl::fromPercentEncoding(line.toUtf8());
+                    if (mxidRe.indexIn(decodedLine) != -1) c.mxid = mxidRe.cap(1).trimmed();
+                    if (roomRe.indexIn(decodedLine) != -1) {
+                        QString cand = roomRe.cap(1).trimmed();
+                        if (cand != m_pendingBridgeSearch.botRoomId) c.dmRoomId = cand;
+                    }
+                    QRegExp mdLinkRe("\\[([^\\]]+)\\]\\(https://matrix\\.to/#/@");
+                    if (mdLinkRe.indexIn(line) != -1) {
+                        c.displayName = mdLinkRe.cap(1).trimmed();
+                    } else {
+                        int slashIdx = line.indexOf(" / ");
+                        if (slashIdx != -1) {
+                            QString rest = line.mid(slashIdx + 3).trimmed();
+                            int dmIdx = rest.indexOf(" - DM portal:");
+                            if (dmIdx != -1) rest = rest.left(dmIdx).trimmed();
+                            c.displayName = rest;
+                        }
+                    }
+                    if (!c.mxid.isEmpty() || !c.remoteId.isEmpty()) parsed.append(c);
+                }
+            }
+        }
+
+        // 3. Save parsed server contacts into contacts.db
+        QStringList profileAvatarUsers;
+        if (!parsed.isEmpty()) {
+            QSqlDatabase db = QSqlDatabase::database("contacts_db_conn");
+            if (!db.isOpen()) db.open();
+            QSqlDatabase avatarDb = QSqlDatabase::database("avatars_db_conn");
+            bool avatarDbOpen = avatarDb.isOpen();
+            QSqlQuery avatarQuery(avatarDb);
+            if (avatarDbOpen) {
+                avatarQuery.prepare("SELECT localURL FROM chat_avatars WHERE chatID = ?");
+            }
+
+            if (db.isOpen()) {
+                db.transaction();
+                QSqlQuery query(db);
+                query.prepare("INSERT OR REPLACE INTO contacts (id, cannotMessage, accountID, email, fullName, imgURL, isSelf, phoneNumber, username) "
+                              "VALUES (:id, :cannotMessage, :accountID, :email, :fullName, :imgURL, :isSelf, :phoneNumber, :username)");
+
+                for (int pi = 0; pi < parsed.size(); ++pi) {
+                    const ParsedBridgeContact &c = parsed.at(pi);
+                    QString contactId = !c.mxid.isEmpty() ? c.mxid : c.remoteId;
+                    if (contactId.isEmpty()) continue;
+
+                    QString phone = extractPhoneFromMatrixUserId(c.mxid);
+                    if (phone.isEmpty() && !c.remoteId.isEmpty()) {
+                        QString digits = normalizeDigitsOnly(c.remoteId);
+                        if (digits.size() >= 7 && digits.size() <= 15 && digits.size() >= c.remoteId.size() - 2) {
+                            phone = "+" + digits;
+                        }
+                    }
+                    QString displayName = c.displayName;
+                    if (displayName.isEmpty()) {
+                        displayName = !phone.isEmpty() ? phone : (!c.remoteId.isEmpty() ? c.remoteId : contactId);
+                    }
+                    QString uname = !c.remoteId.isEmpty() ? c.remoteId : c.mxid;
+
+                    query.bindValue(":id", contactId);
+                    query.bindValue(":cannotMessage", 0);
+                    query.bindValue(":accountID", m_pendingBridgeSearch.accountID);
+                    query.bindValue(":email", "");
+                    query.bindValue(":fullName", displayName);
+                    query.bindValue(":imgURL", "");
+                    query.bindValue(":isSelf", 0);
+                    query.bindValue(":phoneNumber", phone);
+                    query.bindValue(":username", uname);
+                    query.exec();
+
+                    m_lastBridgeSearchIds.insert(contactId.toLower());
+                    if (!c.dmRoomId.isEmpty()) {
+                        m_contactDmRoomCache[contactId.toLower()] = c.dmRoomId;
+                    }
+
+                    // Queue Matrix profile avatar lookup if not already cached locally
+                    if (contactId.startsWith("@") && contactId.contains(":") && profileAvatarUsers.size() < 25) {
+                        bool hasLocalAvatar = false;
+                        if (avatarDbOpen) {
+                            avatarQuery.bindValue(0, contactId);
+                            if (avatarQuery.exec() && avatarQuery.next()) {
+                                QString lp = avatarQuery.value(0).toString();
+                                if (!lp.isEmpty() && QFile::exists(lp)) hasLocalAvatar = true;
+                            }
+                            avatarQuery.finish();
+                        }
+                        if (!hasLocalAvatar) {
+                            profileAvatarUsers.append(contactId);
+                        }
+                    }
+                }
+                db.commit();
+            }
+
+            qDebug() << "[DATABASE] E2EE bridge search saved" << parsed.size() << "contacts for" << m_pendingBridgeSearch.accountID
+                     << "| queuing" << profileAvatarUsers.size() << "avatar lookups";
+            m_bridgeSearchTimer->stop();
+            m_pendingBridgeSearch.active = false;
+            emit searchContactsFinished();
+
+            for (int ai = 0; ai < profileAvatarUsers.size(); ++ai) {
+                fetchContactAvatarUrl(profileAvatarUsers.at(ai));
+            }
+            return;
+        }
+
+        // 4. Automatic resolve-identifier fallback if search returned 0 or isn't supported
+        bool unsupportedSearch = lowBody.contains("does not support") || lowBody.contains("unknown command");
+        QString qDigits = normalizeDigitsOnly(m_pendingBridgeSearch.query);
+        bool looksResolvable = (qDigits.size() >= 7) ||
+                               m_pendingBridgeSearch.query.startsWith("@") ||
+                               m_pendingBridgeSearch.query.contains("@");
+
+        if (!m_pendingBridgeSearch.retriedResolve && (unsupportedSearch || looksResolvable)) {
+            m_bridgeSearchTimer->stop();
+            m_pendingBridgeSearch.retriedResolve = true;
+            m_pendingBridgeSearch.commandUsed = "resolve-identifier";
+            QString ident = m_pendingBridgeSearch.query;
+            QString lowAcc = m_pendingBridgeSearch.accountID.toLower();
+            if (qDigits.size() >= 7 && !ident.contains("@") &&
+                (lowAcc.contains("whatsapp") || lowAcc.contains("signal") || lowAcc.contains("telegram") || lowAcc.contains("gmessages"))) {
+                QString e164 = normalizePhoneE164(ident);
+                if (!e164.isEmpty()) ident = e164;
+            }
+            m_pendingBridgeSearch.query = ident;
+            qDebug() << "[DATABASE] E2EE bridge search falling back to resolve-identifier:" << ident;
+            sendPendingBridgeSearchCommand();
+            return;
+        }
+
+        // 5. Definitive empty/error reply
+        if (!lowBody.isEmpty() && !lowBody.contains("searching") && !lowBody.contains("resolving")) {
+            m_bridgeSearchTimer->stop();
+            m_pendingBridgeSearch.active = false;
+            emit searchContactsFinished();
+            return;
+        }
+    }
+}
+
+void Database::fetchContactAvatarUrl(const QString &userId) {
+    if (userId.isEmpty() || !userId.startsWith("@") || m_accessToken.isEmpty() || !m_modernHttp) return;
+    if (m_pendingProfileAvatarFetches.contains(userId)) return;
+
+    m_pendingProfileAvatarFetches.insert(userId);
+    QString base = m_url.isEmpty() ? QString("https://matrix.beeper.com") : m_url;
+    while (base.endsWith('/')) base.chop(1);
+    QString encUser = QString::fromLatin1(QUrl::toPercentEncoding(userId));
+    QUrl url = QUrl::fromEncoded((base + "/_matrix/client/v3/profile/" + encUser + "/avatar_url").toUtf8());
+
+    QMap<QString, QString> headers;
+    headers["Authorization"] = "Bearer " + m_accessToken;
+    headers["Accept"] = "application/json";
+
+    ModernHttpReply *reply = m_modernHttp->get(url, headers, 15);
+    if (!reply) {
+        m_pendingProfileAvatarFetches.remove(userId);
+        return;
+    }
+    reply->setProperty("userId", userId);
+    connect(reply, SIGNAL(finished()), this, SLOT(onContactAvatarUrlFetched()));
+}
+
+void Database::onContactAvatarUrlFetched() {
+    ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
+    if (!reply) return;
+
+    QString userId = reply->property("userId").toString();
+    m_pendingProfileAvatarFetches.remove(userId);
+
+    int status = reply->statusCode();
+    QByteArray body = reply->readAll();
+    bool hasErr = reply->hasError();
+    reply->deleteLater();
+
+    if (hasErr || status < 200 || status >= 300 || body.isEmpty()) return;
+
+    bb::data::JsonDataAccess jda;
+    QString avatarUrl = jda.loadFromBuffer(body).toMap().value("avatar_url").toString().trimmed();
+    if (avatarUrl.isEmpty()) return;
+
+    QSqlDatabase db = QSqlDatabase::database("contacts_db_conn");
+    if (db.isOpen()) {
+        QSqlQuery upd(db);
+        upd.prepare("UPDATE contacts SET imgURL = ? WHERE id = ?");
+        upd.addBindValue(avatarUrl);
+        upd.addBindValue(userId);
+        upd.exec();
+    }
+
+    downloadAvatar(userId, avatarUrl);
+}
 
 void Database::onContactsFetched() {
     ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
@@ -6941,30 +8018,22 @@ Q_INVOKABLE QVariantList Database::getGroupsFromDb(const QString &searchQuery, c
     }
 
     // 2. ADIM: Dinamik SQL sorgusunu kurgula
-    // SQLite'da verimlilik için sütunları açıkça belirtiyoruz
+    // SQLite LIKE is ASCII-only case-insensitive (misses Turkish İ/I/Ş/Ğ/Ü/Ö/Ç),
+    // so filter by accountID in SQL and match searchQuery with Turkish-aware folding in C++.
     QString sql = "SELECT id, title, accountID, imgURL, isReadOnly FROM chats WHERE type = 'group'";
 
     if (!accountID.isEmpty()) {
         sql += " AND accountID = ?";
     }
 
-    if (!searchQuery.isEmpty()) {
-        sql += " AND title LIKE ?";
-    }
-
     QSqlQuery query(db);
     query.prepare(sql);
 
-    // 3. ADIM: Değerleri bağla (Bind)
-    int bindIdx = 0;
     if (!accountID.isEmpty()) {
-        query.bindValue(bindIdx++, accountID);
-    }
-    if (!searchQuery.isEmpty()) {
-        // LIKE sorgusu için joker karakterleri ekliyoruz
-        query.bindValue(bindIdx++, "%" + searchQuery + "%");
+        query.bindValue(0, accountID);
     }
 
+    QString trimmedSearch = searchQuery.trimmed();
     QSqlDatabase avatarDb = QSqlDatabase::database("avatars_db_conn");
 
     // 4. ADIM: Sorguyu çalıştır ve listeyi doldur
@@ -6977,6 +8046,9 @@ Q_INVOKABLE QVariantList Database::getGroupsFromDb(const QString &searchQuery, c
 
             // 2. Filtreleri uygula (Map oluşturmadan önce)
             if (lowerTitle.contains("status") || lowerTitle.contains("broadcast")) {
+                continue;
+            }
+            if (!trimmedSearch.isEmpty() && !turkishContains(cTitle, trimmedSearch)) {
                 continue;
             }
 
@@ -7038,7 +8110,6 @@ QVariantList Database::getContactsFromDb(const QString &searchQuery, const QStri
 
     QSqlDatabase avatarDb = QSqlDatabase::database("avatars_db_conn");
     QString trimmedQuery = searchQuery.trimmed();
-    QString likePattern = "%" + trimmedQuery + "%";
 
     // 1. Search existing single (DM) chats in chats.db for this account
     QSqlDatabase chatDb = QSqlDatabase::database("chats_db_conn");
@@ -7051,19 +8122,11 @@ QVariantList Database::getContactsFromDb(const QString &searchQuery, const QStri
         if (!accountID.isEmpty()) {
             chatSql += " AND accountID = ?";
         }
-        if (!trimmedQuery.isEmpty()) {
-            chatSql += " AND (title LIKE ? OR participants_json LIKE ?)";
-        }
 
         QSqlQuery cq(chatDb);
         cq.prepare(chatSql);
-        int bindIdx = 0;
         if (!accountID.isEmpty()) {
-            cq.bindValue(bindIdx++, accountID);
-        }
-        if (!trimmedQuery.isEmpty()) {
-            cq.bindValue(bindIdx++, likePattern);
-            cq.bindValue(bindIdx++, likePattern);
+            cq.bindValue(0, accountID);
         }
 
         bb::data::JsonDataAccess jda;
@@ -7079,6 +8142,11 @@ QVariantList Database::getContactsFromDb(const QString &searchQuery, const QStri
                 QString chatImgUrl = cq.value(5).toString().trimmed();
 
                 if (cTitle.isEmpty()) continue;
+                if (!trimmedQuery.isEmpty() &&
+                    !turkishContains(cTitle, trimmedQuery) &&
+                    !turkishContains(pJson, trimmedQuery)) {
+                    continue;
+                }
 
                 QString peerUserId;
                 QString peerImgUrl;
@@ -7142,7 +8210,7 @@ QVariantList Database::getContactsFromDb(const QString &searchQuery, const QStri
         }
     }
 
-    // 2. Search contacts.db (populated from Matrix user_directory/search)
+    // 2. Search contacts.db (populated from bridge bot search & Matrix user_directory/search)
     QSqlDatabase db = QSqlDatabase::database("contacts_db_conn");
     if (!db.isOpen()) {
         qWarning() << "[DATABASE] contacts_db_conn kapalı, açılmaya çalışılıyor...";
@@ -7156,22 +8224,11 @@ QVariantList Database::getContactsFromDb(const QString &searchQuery, const QStri
         sql += " AND accountID = ?";
     }
 
-    if (!trimmedQuery.isEmpty()) {
-        sql += " AND (fullName LIKE ? OR phoneNumber LIKE ? OR email LIKE ? OR username LIKE ?)";
-    }
-
     QSqlQuery query(db);
     query.prepare(sql);
 
-    int bindIdx = 0;
     if (!accountID.isEmpty()) {
-        query.bindValue(bindIdx++, accountID);
-    }
-    if (!trimmedQuery.isEmpty()) {
-        query.bindValue(bindIdx++, likePattern);
-        query.bindValue(bindIdx++, likePattern);
-        query.bindValue(bindIdx++, likePattern);
-        query.bindValue(bindIdx++, likePattern);
+        query.bindValue(0, accountID);
     }
 
     if (query.exec()) {
@@ -7183,6 +8240,20 @@ QVariantList Database::getContactsFromDb(const QString &searchQuery, const QStri
             QString network = query.value(4).toString();
             QString username = query.value(5).toString().trimmed();
             QString contImgUrl = query.value(6).toString().trimmed();
+
+            bool isDirectServerMatch = !trimmedQuery.isEmpty() &&
+                                       !m_lastBridgeSearchQuery.isEmpty() &&
+                                       turkishFold(trimmedQuery) == turkishFold(m_lastBridgeSearchQuery) &&
+                                       m_lastBridgeSearchIds.contains(contactID.toLower());
+
+            if (!trimmedQuery.isEmpty() && !isDirectServerMatch &&
+                !turkishContains(cTitle, trimmedQuery) &&
+                !turkishContains(phoneNumber, trimmedQuery) &&
+                !turkishContains(email, trimmedQuery) &&
+                !turkishContains(username, trimmedQuery) &&
+                !turkishContains(contactID, trimmedQuery)) {
+                continue;
+            }
 
             if (cTitle.isEmpty()) cTitle = !phoneNumber.isEmpty() ? phoneNumber : contactID;
             if (!contactID.isEmpty() && seenUserIds.contains(contactID.toLower())) continue;
@@ -7210,9 +8281,10 @@ QVariantList Database::getContactsFromDb(const QString &searchQuery, const QStri
                 downloadAvatar(contactID, contImgUrl);
             }
 
+            QString cachedDmRoom = m_contactDmRoomCache.value(contactID.toLower());
             QVariantMap map;
             map["id"] = contactID;
-            map["chatID"] = "";
+            map["chatID"] = cachedDmRoom;
             map["userId"] = contactID.startsWith("@") ? contactID : username;
             map["type"] = "single";
             map["isReadOnly"] = false;

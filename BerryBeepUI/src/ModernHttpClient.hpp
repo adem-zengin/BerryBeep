@@ -24,9 +24,13 @@ public:
     QString header(const QString &name) const { return m_headers.value(name.toLower()); }
 
     Q_INVOKABLE void setResult(int statusCode, const QByteArray &body, const StringMap &headers, const QString &errorString);
+    Q_INVOKABLE void emitDownloadProgress(qint64 bytesReceived, qint64 bytesTotal);
+    Q_INVOKABLE void emitUploadProgress(qint64 bytesSent, qint64 bytesTotal);
 
 signals:
     void finished();
+    void downloadProgress(qint64 bytesReceived, qint64 bytesTotal);
+    void uploadProgress(qint64 bytesSent, qint64 bytesTotal);
 
 private:
     int m_statusCode;

@@ -268,7 +268,7 @@ Page {
             }
             
             function processDirectChat(name, phone, avatar) {
-                var foundId = dat.searchChatByPhone(phone, accountID);
+                var foundId = dat.searchChatByPhone(phone, accountID, name);
                 if (foundId !== "") {
                     openChatPage(name, foundId, "single", avatar, false);
                 } else {                 
@@ -296,7 +296,13 @@ Page {
                             } else if (ListItemData.emails && ListItemData.emails.toString().trim() !== "") {
                                 desc = ListItemData.emails.toString().split(",")[0].trim();
                             } else if (ListItemData.username && ListItemData.username.toString().trim() !== "") {
-                                desc = ListItemData.username.toString().trim();
+                                var uname = ListItemData.username.toString().trim();
+                                var lowUname = uname.toLowerCase();
+                                if (lowUname.indexOf("lid-") === 0 || lowUname.indexOf(":beeper.local") !== -1) {
+                                    desc = "";
+                                } else {
+                                    desc = uname;
+                                }
                             }
                             return desc;
                         }

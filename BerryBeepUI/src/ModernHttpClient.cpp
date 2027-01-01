@@ -37,6 +37,16 @@ void ModernHttpReply::setResult(int statusCode,
     emit finished();
 }
 
+void ModernHttpReply::emitDownloadProgress(qint64 bytesReceived, qint64 bytesTotal)
+{
+    emit downloadProgress(bytesReceived, bytesTotal);
+}
+
+void ModernHttpReply::emitUploadProgress(qint64 bytesSent, qint64 bytesTotal)
+{
+    emit uploadProgress(bytesSent, bytesTotal);
+}
+
 namespace {
 
 static QByteArray decodeChunked(const QByteArray &raw)
@@ -220,10 +230,26 @@ protected:
                     int written = 0;
                     const unsigned char *ptr = reinterpret_cast<const unsigned char*>(req.constData());
                     int total = req.size();
+                    int headerLen = total - body.size();
+                    int lastUpPct = -1;
+                    qint64 lastUpReported = 0;
                     while (written < total) {
-                        ret = mbedtls_ssl_write(&ssl, ptr + written, total - written);
+                        int chunkLen = total - written;
+                        if (body.size() > 0 && chunkLen > 16384) chunkLen = 16384;
+                        ret = mbedtls_ssl_write(&ssl, ptr + written, chunkLen);
                         if (ret > 0) {
                             written += ret;
+                            if (reply && body.size() > 0 && written > headerLen) {
+                                qint64 sent = (qint64)(written - headerLen);
+                                qint64 bTotal = (qint64)body.size();
+                                int pct = (int)((sent * 100) / bTotal);
+                                if (pct >= lastUpPct + 2 || sent >= bTotal || (sent - lastUpReported) >= 65536) {
+                                    lastUpPct = pct;
+                                    lastUpReported = sent;
+                                    QMetaObject::invokeMethod(reply, "emitUploadProgress", Qt::QueuedConnection,
+                                                              Q_ARG(qint64, sent), Q_ARG(qint64, bTotal));
+                                }
+                            }
                         } else if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
                             errorStr = QString("TLS write failed: -0x%1").arg(-ret, 4, 16, QChar('0'));
                             break;
@@ -232,11 +258,60 @@ protected:
                 }
 
                 if (errorStr.isEmpty()) {
-                    unsigned char buf[4096];
+                    unsigned char buf[8192];
+                    int headerEnd = -1;
+                    qint64 contentLength = -1;
+                    bool isRedirectResp = false;
+                    int lastDlPct = -1;
+                    qint64 lastDlReported = 0;
                     while (true) {
                         ret = mbedtls_ssl_read(&ssl, buf, sizeof(buf));
                         if (ret > 0) {
                             rawResponse.append(reinterpret_cast<const char*>(buf), ret);
+                            if (headerEnd < 0) {
+                                int sep = rawResponse.indexOf("\r\n\r\n");
+                                if (sep >= 0) {
+                                    headerEnd = sep + 4;
+                                    QByteArray hdrBlock = rawResponse.left(sep);
+                                    QList<QByteArray> hLines = hdrBlock.split('\n');
+                                    if (!hLines.isEmpty()) {
+                                        QList<QByteArray> sp = hLines.first().trimmed().split(' ');
+                                        if (sp.size() >= 2) {
+                                            int sc = sp.at(1).toInt();
+                                            isRedirectResp = (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308);
+                                        }
+                                    }
+                                    for (int hi = 1; hi < hLines.size(); ++hi) {
+                                        int col = hLines.at(hi).indexOf(':');
+                                        if (col > 0) {
+                                            QByteArray hk = hLines.at(hi).left(col).trimmed().toLower();
+                                            if (hk == "content-length") {
+                                                contentLength = hLines.at(hi).mid(col + 1).trimmed().toLongLong();
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (reply && headerEnd >= 0 && !isRedirectResp) {
+                                qint64 bodyRecv = (qint64)(rawResponse.size() - headerEnd);
+                                if (bodyRecv > 0) {
+                                    if (contentLength > 0) {
+                                        int pct = (int)((bodyRecv * 100) / contentLength);
+                                        if (pct > 100) pct = 100;
+                                        if (pct >= lastDlPct + 2 || bodyRecv >= contentLength) {
+                                            lastDlPct = pct;
+                                            lastDlReported = bodyRecv;
+                                            QMetaObject::invokeMethod(reply, "emitDownloadProgress", Qt::QueuedConnection,
+                                                                      Q_ARG(qint64, bodyRecv), Q_ARG(qint64, contentLength));
+                                        }
+                                    } else if ((bodyRecv - lastDlReported) >= 32768) {
+                                        lastDlReported = bodyRecv;
+                                        QMetaObject::invokeMethod(reply, "emitDownloadProgress", Qt::QueuedConnection,
+                                                                  Q_ARG(qint64, bodyRecv), Q_ARG(qint64, (qint64)-1));
+                                    }
+                                }
+                            }
                         } else if (ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
                             break;
                         } else if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
