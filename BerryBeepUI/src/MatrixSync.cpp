@@ -158,7 +158,7 @@ void MatrixSync::startInitialSync(const QStringList &activeAccountIDs)
     m_gapBackfillQueue.clear();
     m_gapBackfillActiveRooms.clear();
 
-    emit syncProgress("Fetching chat list...", 5);
+    emit syncProgress("Fetching chat list...", 12);
 
     QString filter = "{\"room\":{\"timeline\":{\"limit\":20,\"types\":[\"m.room.message\",\"m.room.encrypted\",\"m.sticker\"]},\"state\":{\"lazy_load_members\":true}},\"presence\":{\"types\":[]}}";
     QString encFilter = QString::fromLatin1(QUrl::toPercentEncoding(filter));
@@ -606,7 +606,19 @@ void MatrixSync::onRoomMessagesReplyFinished()
         }
 
         QString msgTypeStr = content.value("msgtype").toString();
-        QString textBody = content.value("body").toString();
+        QString plainBody = content.value("body").toString();
+        QString textBody = plainBody;
+        if (content.value("format").toString() == "org.matrix.custom.html") {
+            QString html = content.value("formatted_body").toString();
+            int rStart = html.indexOf("<mx-reply>", 0, Qt::CaseInsensitive);
+            while (rStart != -1) {
+                int rEnd = html.indexOf("</mx-reply>", rStart, Qt::CaseInsensitive);
+                if (rEnd != -1) html.remove(rStart, (rEnd + 11) - rStart);
+                else break;
+                rStart = html.indexOf("<mx-reply>", 0, Qt::CaseInsensitive);
+            }
+            if (!html.trimmed().isEmpty()) textBody = html.trimmed();
+        }
         QString linkedMsgId;
         QVariantMap relatesTo = content.value("m.relates_to").toMap();
         if (relatesTo.contains("m.in_reply_to")) {
@@ -614,7 +626,12 @@ void MatrixSync::onRoomMessagesReplyFinished()
         }
         if (relatesTo.value("rel_type").toString() == "m.replace") {
             QString targetId = relatesTo.value("event_id").toString();
-            QString newBody = content.value("m.new_content").toMap().value("body").toString();
+            QVariantMap newContent = content.value("m.new_content").toMap();
+            QString newBody = newContent.value("body").toString();
+            if (newContent.value("format").toString() == "org.matrix.custom.html") {
+                QString nh = newContent.value("formatted_body").toString().trimmed();
+                if (!nh.isEmpty()) newBody = nh;
+            }
             if (!targetId.isEmpty() && !newBody.isEmpty()) {
                 QSqlQuery upd(msgDb);
                 upd.prepare("UPDATE messages SET text = ?, editedTimestamp = ? WHERE id = ?");
@@ -693,7 +710,14 @@ void MatrixSync::onRoomMessagesReplyFinished()
                 att["title"] = lp.value("og:title").toString();
                 att["description"] = lp.value("og:description").toString();
                 att["siteName"] = lp.value("og:site_name").toString();
-                att["imageUrl"] = lp.value("og:image").toString();
+                QString lpImg = lp.value("og:image").toString();
+                if (lpImg.isEmpty()) lpImg = lp.value("og:image:secure_url").toString();
+                if (lpImg.isEmpty()) lpImg = lp.value("og:image:url").toString();
+                if (lpImg.isEmpty()) lpImg = lp.value("beeper:image").toString();
+                if (lpImg.isEmpty() && lp.value("og:image").type() == QVariant::Map) {
+                    lpImg = lp.value("og:image").toMap().value("url").toString();
+                }
+                att["imageUrl"] = lpImg;
                 if (!att["url"].toString().isEmpty()) {
                     attachments.append(att);
                 }
@@ -862,7 +886,7 @@ void MatrixSync::onSyncReplyFinished()
     }
 
     if (isInitial) {
-        emit syncProgress("Processing chat list...", 15);
+        emit syncProgress("Processing chat list...", 16);
     }
 
     int chatsProcessed = 0;
@@ -1083,6 +1107,9 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
         // Check if this room is a Matrix Space (skip spaces)
         bool isSpace = false;
         bool hasPowerLevels = false;
+        bool hasBridgeState = false;
+        bool isBridgeChannel = false;
+        bool isBridgeStatus = false;
         int roomIsReadOnly = 0;
         QString roomName;
         QString roomTopic;
@@ -1105,6 +1132,14 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             if (evType == "m.room.create") {
                 if (content.value("type").toString() == "m.space") {
                     isSpace = true;
+                }
+            } else if (evType == "m.bridge" || evType == "uk.half-shot.bridge" || evType == "com.beeper.bridge") {
+                hasBridgeState = true;
+                QString chanId = content.value("channel").toMap().value("id").toString().toLower();
+                if (chanId.contains("status@broadcast")) {
+                    isBridgeStatus = true;
+                } else if (chanId.contains("@newsletter") || chanId.contains("channel")) {
+                    isBridgeChannel = true;
                 }
             } else if (evType == "m.room.name") {
                 QString n = content.value("name").toString();
@@ -1139,13 +1174,26 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
                 break;
             }
         }
-        if (!isBridgeBotRoom && memberNames.size() <= 2) {
+        if (!isBridgeBotRoom && isInitial && !hasBridgeState && !roomName.isEmpty() && roomName.toLower().contains("bridge bot")) {
+            isBridgeBotRoom = true;
+        }
+        // Fallback only on full initial sync for unbridged, unnamed rooms whose ONLY non-self member(s) are bridge bots
+        // (never relies on member count; real bridged DMs & 1-2 member groups carry m.bridge / uk.half-shot.bridge or a room name).
+        if (!isBridgeBotRoom && isInitial && !hasBridgeState && roomName.isEmpty()) {
+            bool hasBotMember = false;
+            bool hasNonBotOtherMember = false;
             for (QMap<QString, QString>::const_iterator mit = memberNames.begin(); mit != memberNames.end(); ++mit) {
-                QString lowMember = mit.key().toLower();
+                QString uid = mit.key();
+                if (uid == m_userId) continue;
+                QString lowMember = uid.toLower();
                 if (lowMember.endsWith("bot:beeper.local") || lowMember.endsWith("bot:beeper.com")) {
-                    isBridgeBotRoom = true;
-                    break;
+                    hasBotMember = true;
+                } else {
+                    hasNonBotOtherMember = true;
                 }
+            }
+            if (hasBotMember && !hasNonBotOtherMember) {
+                isBridgeBotRoom = true;
             }
         }
         if (isBridgeBotRoom) {
@@ -1217,6 +1265,7 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
 
         // Determine DM peer name/avatar if roomName is empty
         int nonBotOthers = 0;
+        bool isMetaAiRoom = false;
         QString peerName;
         QString peerAvatar;
         QVariantList participantsItems;
@@ -1224,6 +1273,13 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             QString uid = mit.key();
             QString dname = mit.value();
             bool isSelf = (uid == m_userId);
+            QString lowUid = uid.toLower();
+            if (lowUid.contains("bot-867051314767696") || lowUid.contains("13135550002")) {
+                isMetaAiRoom = true;
+                if (dname.isEmpty() || dname.compare("Unknown user", Qt::CaseInsensitive) == 0 || dname.startsWith("@")) {
+                    dname = "Meta AI";
+                }
+            }
             QVariantMap p;
             p["id"] = uid;
             p["fullName"] = dname;
@@ -1240,6 +1296,9 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             }
         }
 
+        if (isMetaAiRoom && (roomName.isEmpty() || roomName.compare("Unknown user", Qt::CaseInsensitive) == 0)) {
+            roomName = "Meta AI";
+        }
         if (roomName.isEmpty()) {
             if (hasExistingChat && !existingTitle.isEmpty() && !existingTitle.startsWith("!")) {
                 roomName = existingTitle;
@@ -1260,8 +1319,16 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             roomTopic = existingDesc;
         }
         int joinedMemberCount = roomObj.value("summary").toMap().value("m.joined_member_count", 0).toInt();
+        int finalIsReadOnly = hasPowerLevels ? roomIsReadOnly : existingIsReadOnly;
         QString chatType;
-        if (hasExistingChat && existingType == "group") {
+        if (isBridgeStatus || (hasExistingChat && existingType == "status") ||
+            roomName.compare("Status", Qt::CaseInsensitive) == 0 ||
+            roomName.compare("Status Broadcast", Qt::CaseInsensitive) == 0) {
+            chatType = "status";
+        } else if (isBridgeChannel || (hasExistingChat && existingType == "channel") ||
+                   (finalIsReadOnly == 1 && nonBotOthers <= 1 && joinedMemberCount <= 3)) {
+            chatType = "channel";
+        } else if (hasExistingChat && existingType == "group") {
             chatType = "group";
         } else if (nonBotOthers > 1 || joinedMemberCount > 3) {
             chatType = "group";
@@ -1420,7 +1487,19 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             }
 
             QString msgTypeStr = content.value("msgtype").toString();
-            QString textBody = content.value("body").toString();
+            QString plainBody = content.value("body").toString();
+            QString textBody = plainBody;
+            if (content.value("format").toString() == "org.matrix.custom.html") {
+                QString html = content.value("formatted_body").toString();
+                int rStart = html.indexOf("<mx-reply>", 0, Qt::CaseInsensitive);
+                while (rStart != -1) {
+                    int rEnd = html.indexOf("</mx-reply>", rStart, Qt::CaseInsensitive);
+                    if (rEnd != -1) html.remove(rStart, (rEnd + 11) - rStart);
+                    else break;
+                    rStart = html.indexOf("<mx-reply>", 0, Qt::CaseInsensitive);
+                }
+                if (!html.trimmed().isEmpty()) textBody = html.trimmed();
+            }
             QString linkedMsgId;
 
             // Handle reply
@@ -1431,7 +1510,12 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             // Handle edit (m.replace)
             if (relatesTo.value("rel_type").toString() == "m.replace") {
                 QString targetId = relatesTo.value("event_id").toString();
-                QString newBody = content.value("m.new_content").toMap().value("body").toString();
+                QVariantMap newContent = content.value("m.new_content").toMap();
+                QString newBody = newContent.value("body").toString();
+                if (newContent.value("format").toString() == "org.matrix.custom.html") {
+                    QString nh = newContent.value("formatted_body").toString().trimmed();
+                    if (!nh.isEmpty()) newBody = nh;
+                }
                 if (!targetId.isEmpty() && !newBody.isEmpty()) {
                     QSqlQuery upd(msgDb);
                     upd.prepare("UPDATE messages SET text = ?, editedTimestamp = ? WHERE id = ?");
@@ -1512,7 +1596,14 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
                     att["title"] = lp.value("og:title").toString();
                     att["description"] = lp.value("og:description").toString();
                     att["siteName"] = lp.value("og:site_name").toString();
-                    att["imageUrl"] = lp.value("og:image").toString();
+                    QString lpImg = lp.value("og:image").toString();
+                if (lpImg.isEmpty()) lpImg = lp.value("og:image:secure_url").toString();
+                if (lpImg.isEmpty()) lpImg = lp.value("og:image:url").toString();
+                if (lpImg.isEmpty()) lpImg = lp.value("beeper:image").toString();
+                if (lpImg.isEmpty() && lp.value("og:image").type() == QVariant::Map) {
+                    lpImg = lp.value("og:image").toMap().value("url").toString();
+                }
+                att["imageUrl"] = lpImg;
                     if (!att["url"].toString().isEmpty()) {
                         attachments.append(att);
                     }
@@ -1560,7 +1651,7 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
                 latestPreview["senderName"] = senderName;
                 latestPreview["timestamp"] = isoTs;
                 latestPreview["type"] = bbType;
-                latestPreview["text"] = textBody;
+                latestPreview["text"] = plainBody.isEmpty() ? textBody : plainBody;
                 latestPreview["isSender"] = isSender;
             }
 
@@ -1576,7 +1667,7 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
                 n["roomId"] = roomId;
                 n["senderName"] = senderName;
                 n["bbType"] = bbType;
-                n["textBody"] = textBody;
+                n["textBody"] = plainBody.isEmpty() ? textBody : plainBody;
                 pendingNotifications.append(n);
             }
         }
@@ -1717,7 +1808,6 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
             lastActivity = existingLastActivity;
         }
 
-        int finalIsReadOnly = hasPowerLevels ? roomIsReadOnly : existingIsReadOnly;
         if (hasPowerLevels && hasExistingChat && finalIsReadOnly != existingIsReadOnly) {
             chatMetadataChanged = true;
             readOnlyChanges.append(qMakePair(roomId, finalIsReadOnly == 1));
@@ -1833,14 +1923,113 @@ int MatrixSync::processSyncPayload(const QByteArray &body, bool isInitial, int &
     return (!isInitial && chatMetadataChanged && totalMsgs == 0) ? 1 : totalMsgs;
 }
 
+static QString escapeHtmlBasic(const QString &s)
+{
+    QString out = s;
+    out.replace("&", "&amp;");
+    out.replace("<", "&lt;");
+    out.replace(">", "&gt;");
+    return out;
+}
+
+static QString outgoingMarkdownToMatrixHtml(const QString &text)
+{
+    // Only generate formatted_body when outgoing markdown markers are actually present
+    if (!text.contains("```") && !text.contains('`') && !text.contains('*') && !text.contains('~')) {
+        return QString();
+    }
+
+    QString raw = text;
+    QStringList protectedHtml;
+    bool didFormat = false;
+
+    // 1. Protect multi-line code blocks ```...```
+    QRegExp multiRe("```([^`]+)```");
+    multiRe.setMinimal(true);
+    int pos = 0;
+    while ((pos = multiRe.indexIn(raw, pos)) != -1) {
+        QString inner = multiRe.cap(1);
+        while (inner.startsWith('\r') || inner.startsWith('\n')) inner.remove(0, 1);
+        while (inner.endsWith('\r') || inner.endsWith('\n')) inner.chop(1);
+        QString html = "<pre><code>" + escapeHtmlBasic(inner) + "</code></pre>";
+        QString ph = QString("@@MTXPROT_%1@@").arg(protectedHtml.size());
+        protectedHtml.append(html);
+        raw.replace(pos, multiRe.matchedLength(), ph);
+        pos += ph.length();
+        didFormat = true;
+    }
+
+    // 2. Protect inline code `...`
+    QRegExp singleRe("`([^`\\n]+)`");
+    singleRe.setMinimal(true);
+    pos = 0;
+    while ((pos = singleRe.indexIn(raw, pos)) != -1) {
+        QString html = "<code>" + escapeHtmlBasic(singleRe.cap(1)) + "</code>";
+        QString ph = QString("@@MTXPROT_%1@@").arg(protectedHtml.size());
+        protectedHtml.append(html);
+        raw.replace(pos, singleRe.matchedLength(), ph);
+        pos += ph.length();
+        didFormat = true;
+    }
+
+    // 3. Protect URLs so * or ~ inside URLs are untouched
+    QRegExp urlRe("((?:https?|ftp)://[^\\s]+|www\\.[^\\s]+)");
+    pos = 0;
+    while ((pos = urlRe.indexIn(raw, pos)) != -1) {
+        QString ph = QString("@@MTXPROT_%1@@").arg(protectedHtml.size());
+        protectedHtml.append(escapeHtmlBasic(urlRe.cap(1)));
+        raw.replace(pos, urlRe.matchedLength(), ph);
+        pos += ph.length();
+    }
+
+    QString out = escapeHtmlBasic(raw);
+
+    // 4. Bold (**text**), Italic (*text*), Strikethrough (~text~) matching formatToOutgoingMarkdown
+    QRegExp boldRe("\\*\\*([^\\*\\n]+)\\*\\*");
+    boldRe.setMinimal(true);
+    if (boldRe.indexIn(out) != -1) {
+        out.replace(boldRe, "<b>\\1</b>");
+        didFormat = true;
+    }
+
+    QRegExp italicRe("\\*([^\\*\\n]+)\\*");
+    italicRe.setMinimal(true);
+    if (italicRe.indexIn(out) != -1) {
+        out.replace(italicRe, "<i>\\1</i>");
+        didFormat = true;
+    }
+
+    QRegExp strikeRe("~([^~\\n]+)~");
+    strikeRe.setMinimal(true);
+    if (strikeRe.indexIn(out) != -1) {
+        out.replace(strikeRe, "<del>\\1</del>");
+        didFormat = true;
+    }
+
+    if (!didFormat) return QString();
+
+    out.replace("\n", "<br/>");
+    for (int i = 0; i < protectedHtml.size(); ++i) {
+        out.replace(QString("@@MTXPROT_%1@@").arg(i), protectedHtml.at(i));
+    }
+    return out;
+}
+
 void MatrixSync::sendMessage(const QString &roomId, const QString &pendingMsgId, const QString &text,
                              const QString &replyToEventId, const QVariantList &linkPreviews)
 {
     if (m_accessToken.isEmpty() || roomId.isEmpty() || text.trimmed().isEmpty()) return;
 
+    QString formattedHtml = outgoingMarkdownToMatrixHtml(text);
+    QString localStoredText = formattedHtml.isEmpty() ? text : formattedHtml;
+
     QVariantMap payload;
     payload["msgtype"] = "m.text";
     payload["body"] = text;
+    if (!formattedHtml.isEmpty()) {
+        payload["format"] = "org.matrix.custom.html";
+        payload["formatted_body"] = formattedHtml;
+    }
     if (!linkPreviews.isEmpty()) {
         payload["com.beeper.linkpreviews"] = linkPreviews;
         QVariantMap lp = linkPreviews.first().toMap();
@@ -1859,7 +2048,7 @@ void MatrixSync::sendMessage(const QString &roomId, const QString &pendingMsgId,
         QVariantMap meta;
         meta["type"] = "TEXT";
         meta["attachments"] = QString::fromUtf8(attBuf);
-        meta["text"] = text;
+        meta["text"] = localStoredText;
         m_pendingSendMeta[pendingMsgId] = meta;
     }
     if (!replyToEventId.isEmpty()) {
@@ -1871,7 +2060,7 @@ void MatrixSync::sendMessage(const QString &roomId, const QString &pendingMsgId,
     }
 
     if (m_crypto) {
-        m_pendingSendTexts[pendingMsgId] = text;
+        m_pendingSendTexts[pendingMsgId] = localStoredText;
         qDebug() << "[MatrixSync] Encrypting outgoing message for room:" << roomId;
         m_crypto->encryptRoomEventAsync(pendingMsgId, roomId, "m.room.message", payload);
         return;
@@ -1889,7 +2078,7 @@ void MatrixSync::sendMessage(const QString &roomId, const QString &pendingMsgId,
     ModernHttpReply *reply = m_http->put(url, body, authHeaders());
     reply->setProperty("pendingMsgId", pendingMsgId);
     reply->setProperty("roomId", roomId);
-    reply->setProperty("text", text);
+    reply->setProperty("text", localStoredText);
     connect(reply, SIGNAL(finished()), this, SLOT(onSendReplyFinished()));
 }
 

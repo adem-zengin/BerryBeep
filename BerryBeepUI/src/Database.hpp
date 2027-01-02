@@ -55,6 +55,7 @@ public:
     Q_INVOKABLE void markAllChatsAsRead(const QString &accountID);
     Q_INVOKABLE QVariantList getGroupsFromDb(const QString &searchQuery, const QString &accountID);
     Q_INVOKABLE QString searchChatByPhone(const QString &searchTerm, const QString &accID, const QString &contactName = QString());
+    Q_INVOKABLE QString findMetaAiChatId(const QString &accountID);
     Q_INVOKABLE QVariantList getDeviceContacts(const QString &filter = "");
     Q_INVOKABLE QString exportContactToVcf(int contactId);
     Q_INVOKABLE QString getNetworkNameByAccountID(const QString &accountID);
@@ -117,6 +118,7 @@ public:
     Q_INVOKABLE void shareExternalContent(const QVariantMap &shareData, const QVariantList &targets, const QString &caption = "");
 
     bool initAvatarDatabase();
+    void refreshCardConnections(const QString &chatID = QString());
     void downloadAvatar(const QString &chatID, const QString &imgUrl);
     void fetchAndDownloadSelfAvatar(const QString &accountID, const QString &queryId);
 

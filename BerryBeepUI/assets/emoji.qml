@@ -1,5 +1,4 @@
 import bb.cascades 1.4
-import com.database.web 1.0
 
 Page {
     id: emojiPage
@@ -255,16 +254,19 @@ Page {
         }
     }
 
+    function handleReactionSent(sentMsgId, reactionKey) {
+        if (sentMsgId === msgID) {
+            dat.reactionSentSuccessfully.disconnect(emojiPage.handleReactionSent);
+            if (nPane) nPane.pop();
+        }
+    }
+
     onCreationCompleted: {
+        dat.reactionSentSuccessfully.connect(emojiPage.handleReactionSent);
         loadCategory("Recent");
     }
 
-    attachedObjects: [
-        Database {
-            id: dat
-            onReactionSentSuccessfully: {
-                nPane.pop();
-            }
-        }
-    ]
+    onDestruction: {
+        dat.reactionSentSuccessfully.disconnect(emojiPage.handleReactionSent);
+    }
 }

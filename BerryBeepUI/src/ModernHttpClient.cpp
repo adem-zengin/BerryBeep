@@ -305,7 +305,7 @@ protected:
                                             QMetaObject::invokeMethod(reply, "emitDownloadProgress", Qt::QueuedConnection,
                                                                       Q_ARG(qint64, bodyRecv), Q_ARG(qint64, contentLength));
                                         }
-                                    } else if ((bodyRecv - lastDlReported) >= 32768) {
+                                    } else if ((bodyRecv - lastDlReported) >= 8192) {
                                         lastDlReported = bodyRecv;
                                         QMetaObject::invokeMethod(reply, "emitDownloadProgress", Qt::QueuedConnection,
                                                                   Q_ARG(qint64, bodyRecv), Q_ARG(qint64, (qint64)-1));
@@ -441,6 +441,7 @@ ModernHttpClient::ModernHttpClient(QObject *parent)
     : QObject(parent)
 {
     qRegisterMetaType<StringMap>("StringMap");
+    qRegisterMetaType<qint64>("qint64");
 }
 
 ModernHttpClient::~ModernHttpClient()

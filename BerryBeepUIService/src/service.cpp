@@ -781,9 +781,9 @@ QString Service::getNetworkNameByAccountID(const QString &accountID) {
 void Service::createMessageNotification(const QString& accountID, const QString& chatID, // chatID eklendi
                                       const QString& senderName, const QString& msgType, const QString& text)
 {
-    // Load user preferences from QSettings
+    // Load fresh user preferences from QSettings (shared across UI and headless service)
     QSettings settings;
-    settings.setValue(QString("newContent/%1").arg(accountID), true);
+    settings.sync();
 
     bool notificationsEnabled = settings.value("state_" + accountID, true).toBool();
     if (!notificationsEnabled) return;
@@ -801,16 +801,27 @@ void Service::createMessageNotification(const QString& accountID, const QString&
     }
 
     QSqlQuery selectOldChat(chatDb);
-    selectOldChat.prepare("SELECT type, title, isMuted  FROM chats WHERE id = ?");
+    selectOldChat.prepare("SELECT type, title, isMuted, isReadOnly FROM chats WHERE id = ?");
     selectOldChat.bindValue(0, chatID);
     QString chatType = "";
     QString chatTitle = "";
     bool isChatMuted = false;
+    bool isChatReadOnly = false;
     if (selectOldChat.exec() && selectOldChat.next()) {
         chatType = selectOldChat.value(0).toString();
         chatTitle = selectOldChat.value(1).toString();
         isChatMuted = selectOldChat.value(2).toBool();
+        isChatReadOnly = selectOldChat.value(3).toBool();
     }
+    if (chatType.isEmpty() || (chatType == "single" && isChatReadOnly)) {
+        if (isChatReadOnly) chatType = "channel";
+    }
+
+    if (isChatMuted) {
+        qDebug() << "[service.cpp] [FILTER] Skipping notification for muted chat:" << chatID << chatTitle;
+        return;
+    }
+
     // Determine Filtering based on chatType
     bool shouldNotify = true;
 
@@ -825,12 +836,12 @@ void Service::createMessageNotification(const QString& accountID, const QString&
     }
 
     if (!shouldNotify) {
-        qDebug() << "[service.cpp] [FILTER] Skipping notification for type:" << chatType;
+        qDebug() << "[service.cpp] [FILTER] Skipping notification for type:" << chatType << "account:" << accountID << "chat:" << chatTitle;
         return;
     }
 
-
-    if(isChatMuted) return;
+    settings.setValue(QString("newContent/%1").arg(accountID), true);
+    settings.sync();
 
     // Determine media type for text (same preview rules as chat list / BerryBridge)
     QString displayBody = convertToPlainText(text);

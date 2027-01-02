@@ -424,7 +424,7 @@ Page {
                                     spaceQuota: -1
                                 }
                                 layout: DockLayout {}
-                                background: Color.create("#37474f")
+                                background: (!ListItemData.avatarUrl || ListItemData.avatarUrl === "") ? Color.create("#37474f") : Color.Transparent
 
                                 Label {
                                     visible: (!ListItemData.avatarUrl || ListItemData.avatarUrl === "") && ListItemData.chatType !== "group"

@@ -4,12 +4,12 @@
 <context>
     <name>Database</name>
     <message>
-        <location filename="../src/Database.cpp" line="2762"/>
+        <location filename="../src/Database.cpp" line="2839"/>
         <source>Today</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/Database.cpp" line="2764"/>
+        <location filename="../src/Database.cpp" line="2841"/>
         <source>Yesterday</source>
         <translation type="unfinished"></translation>
     </message>

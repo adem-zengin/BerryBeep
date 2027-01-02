@@ -49,13 +49,56 @@ Tab {
     // Uygulama ikonu (Gerekirse bu da dinamik yapılabilir)
     imageSource: imgSource
     
+    property bool pendingMetaAiCreate: false
+    property bool metaAiFallbackTried: false
+
     onCreationCompleted: {
         disableTrackpadFocus = app.disableTrackpadFocus;
         dat.avatarDownloaded.connect(genericTab.updateChatAvatar);
+        dat.chatCreatedSuccess.connect(genericTab.onMetaAiChatCreated);
+        dat.chatCreatedError.connect(genericTab.onMetaAiChatError);
     }
     
     function cleanup() {
         dat.avatarDownloaded.disconnect(genericTab.updateChatAvatar);
+        dat.chatCreatedSuccess.disconnect(genericTab.onMetaAiChatCreated);
+        dat.chatCreatedError.disconnect(genericTab.onMetaAiChatError);
+    }
+
+    function openMetaAiChat() {
+        if (!database) return;
+        var existingId = database.findMetaAiChatId(accountID);
+        if (existingId && existingId !== "") {
+            openChatByChatId(existingId);
+            return;
+        }
+        if (pendingMetaAiCreate) return;
+        pendingMetaAiCreate = true;
+        metaAiFallbackTried = false;
+        database.createChat(accountID, "@whatsapp_bot-867051314767696:beeper.local", "single", "");
+    }
+
+    function onMetaAiChatCreated(responseJson, avatar) {
+        if (!pendingMetaAiCreate) return;
+        pendingMetaAiCreate = false;
+        metaAiFallbackTried = false;
+        try {
+            var data = JSON.parse(responseJson);
+            if (data && data.chatID && data.chatID !== "") {
+                openChatByChatId(data.chatID);
+            }
+        } catch (e) {}
+    }
+
+    function onMetaAiChatError(statusCode, errorString) {
+        if (!pendingMetaAiCreate) return;
+        if (!metaAiFallbackTried) {
+            metaAiFallbackTried = true;
+            database.createChat(accountID, "+13135550002", "single", "");
+            return;
+        }
+        pendingMetaAiCreate = false;
+        metaAiFallbackTried = false;
     }
     
     attachedObjects: [
@@ -495,9 +538,36 @@ Tab {
                             id: titleBarLabel                            
                             verticalAlignment: VerticalAlignment.Center
                             horizontalAlignment: HorizontalAlignment.Left
+                            layoutProperties: StackLayoutProperties { spaceQuota: 1 }
                             textStyle.fontWeight: FontWeight.W500
                             textStyle.fontSize: FontSize.Large
                             textStyle.color: Color.create(primaryColor)
+                        }
+
+                        Container {
+                            visible: genericTab.accountID.toLowerCase().indexOf("whatsapp") !== -1
+                            verticalAlignment: VerticalAlignment.Center
+                            horizontalAlignment: HorizontalAlignment.Right
+                            preferredWidth: ui.du(8.5)
+                            preferredHeight: ui.du(8.5)
+                            leftPadding: ui.du(1.0)
+                            rightPadding: ui.du(1.0)
+                            topPadding: ui.du(1.0)
+                            bottomPadding: ui.du(1.0)
+                            layout: DockLayout {}
+                            ImageView {
+                                imageSource: "asset:///images/ic_meta_ai.png"
+                                scalingMethod: ScalingMethod.AspectFit
+                                horizontalAlignment: HorizontalAlignment.Fill
+                                verticalAlignment: VerticalAlignment.Fill
+                            }
+                            gestureHandlers: [
+                                TapHandler {
+                                    onTapped: {
+                                        genericTab.openMetaAiChat();
+                                    }
+                                }
+                            ]
                         }
                     
                     }
@@ -788,8 +858,8 @@ Tab {
                                 Container {
                                     preferredWidth: ui.sdu(12.0)
                                     preferredHeight: ui.sdu(12.0)
-                                    // Profil resmi arka planı primary color olsun
-                                    background: Color.create(itemRoot.ListItem.view.rootTab.darkenColor(itemRoot.ListItem.view.rootTab.primaryColor, 90))
+                                    // Profil resmi yoksa arka plan primary color olsun (transparent PNG avatarlarda temiz görünsün)
+                                    background: (!ListItemData.avatarUrl || ListItemData.avatarUrl === "") ? Color.create(itemRoot.ListItem.view.rootTab.darkenColor(itemRoot.ListItem.view.rootTab.primaryColor, 90)) : Color.Transparent
                                     verticalAlignment: VerticalAlignment.Center
                                     layout: DockLayout {}
                                     
@@ -963,7 +1033,7 @@ Tab {
                     preferredWidth: ui.sdu(50.0)
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
-                    background: Color.create(darkenColor(primaryColor, 90))
+                    background: (!avatarLarge.imageSource || avatarLarge.imageSource.toString() === "") ? Color.create(darkenColor(primaryColor, 90)) : Color.Transparent
                     
                     Container {
                         preferredWidth: ui.sdu(50.0)

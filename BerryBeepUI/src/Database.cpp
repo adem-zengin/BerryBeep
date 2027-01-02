@@ -376,13 +376,24 @@ static bool extractLocationCoords(const QString &rawText, const QVariantList &at
 }
 
 static QString extractFirstUrl(const QString &rawText) {
+    // Strip HTML tags first so <a href="https://matrix.to/..."> Matrix mention attributes never trigger link previews
+    QString cleaned = rawText;
+    QRegExp htmlTag("<[^>]+>");
+    htmlTag.setMinimal(true);
+    cleaned.replace(htmlTag, " ");
+
     QRegExp rx("(https?://[^\\s<>\"'\\)\\]]+)", Qt::CaseInsensitive);
-    if (rx.indexIn(rawText) == -1) return QString();
-    QString u = rx.cap(1);
-    while (!u.isEmpty() && (u.endsWith('.') || u.endsWith(',') || u.endsWith(';') || u.endsWith('!') || u.endsWith('?') || u.endsWith(')'))) {
-        u.chop(1);
+    int pos = 0;
+    while ((pos = rx.indexIn(cleaned, pos)) != -1) {
+        QString u = rx.cap(1);
+        pos += rx.matchedLength();
+        while (!u.isEmpty() && (u.endsWith('.') || u.endsWith(',') || u.endsWith(';') || u.endsWith('!') || u.endsWith('?') || u.endsWith(')'))) {
+            u.chop(1);
+        }
+        if (u.contains("://matrix.to/", Qt::CaseInsensitive)) continue;
+        return u;
     }
-    return u;
+    return QString();
 }
 
 static QString linkPreviewCacheKey(const QString &url) {
@@ -402,12 +413,75 @@ static QString linkPreviewImgPath(const QString &url) {
     return "/accounts/1000/shared/misc/BerryBeep/linkpreviews/LP_" + linkPreviewCacheKey(url) + ".png";
 }
 
+static QString unescapeHtmlBasic(QString s) {
+    s.replace("&amp;", "&");
+    s.replace("&quot;", "\"");
+    s.replace("&#39;", "'");
+    s.replace("&apos;", "'");
+    s.replace("&lt;", "<");
+    s.replace("&gt;", ">");
+    s.replace("&#x27;", "'");
+    s.replace("&nbsp;", " ");
+
+    // Decode hex numeric HTML entities (e.g. &#xf6; -> ö, &#xfc; -> ü, &#xa0; -> space)
+    QRegExp hexRx("&#x([0-9a-fA-F]{1,6});", Qt::CaseInsensitive);
+    int pos = 0;
+    while ((pos = hexRx.indexIn(s, pos)) != -1) {
+        bool ok = false;
+        uint cp = hexRx.cap(1).toUInt(&ok, 16);
+        if (ok && cp > 0) {
+            QString rep;
+            if (cp == 0xA0) {
+                rep = " ";
+            } else if (cp <= 0xFFFF) {
+                rep = QString(QChar((ushort)cp));
+            } else if (cp <= 0x10FFFF) {
+                uint v = cp - 0x10000;
+                rep.append(QChar((ushort)(0xD800 + (v >> 10))));
+                rep.append(QChar((ushort)(0xDC00 + (v & 0x3FF))));
+            }
+            s.replace(pos, hexRx.matchedLength(), rep);
+            pos += rep.length();
+        } else {
+            pos += hexRx.matchedLength();
+        }
+    }
+
+    // Decode decimal numeric HTML entities (e.g. &#246; -> ö)
+    QRegExp decRx("&#([0-9]{1,7});");
+    pos = 0;
+    while ((pos = decRx.indexIn(s, pos)) != -1) {
+        bool ok = false;
+        uint cp = decRx.cap(1).toUInt(&ok, 10);
+        if (ok && cp > 0) {
+            QString rep;
+            if (cp == 160) {
+                rep = " ";
+            } else if (cp <= 0xFFFF) {
+                rep = QString(QChar((ushort)cp));
+            } else if (cp <= 0x10FFFF) {
+                uint v = cp - 0x10000;
+                rep.append(QChar((ushort)(0xD800 + (v >> 10))));
+                rep.append(QChar((ushort)(0xDC00 + (v & 0x3FF))));
+            }
+            s.replace(pos, decRx.matchedLength(), rep);
+            pos += rep.length();
+        } else {
+            pos += decRx.matchedLength();
+        }
+    }
+
+    return s.simplified();
+}
+
 static QVariantMap loadCachedLinkPreview(const QString &url) {
     QString path = linkPreviewJsonPath(url);
     if (!QFile::exists(path)) return QVariantMap();
     bb::data::JsonDataAccess jda;
     QVariantMap m = jda.load(path).toMap();
     if (!m.isEmpty()) {
+        if (m.contains("title")) m["title"] = unescapeHtmlBasic(m.value("title").toString());
+        if (m.contains("description")) m["description"] = unescapeHtmlBasic(m.value("description").toString());
         QString imgPath = linkPreviewImgPath(url);
         if (QFile::exists(imgPath)) {
             m["localImage"] = "file://" + imgPath;
@@ -421,18 +495,6 @@ static void saveCachedLinkPreview(const QString &url, const QVariantMap &meta) {
     if (!dir.exists()) dir.mkpath(".");
     bb::data::JsonDataAccess jda;
     jda.save(meta, linkPreviewJsonPath(url));
-}
-
-static QString unescapeHtmlBasic(QString s) {
-    s.replace("&amp;", "&");
-    s.replace("&quot;", "\"");
-    s.replace("&#39;", "'");
-    s.replace("&apos;", "'");
-    s.replace("&lt;", "<");
-    s.replace("&gt;", ">");
-    s.replace("&#x27;", "'");
-    s.replace("&nbsp;", " ");
-    return s.simplified();
 }
 
 static QString extractMetaContent(const QString &html, const QString &propName) {
@@ -962,6 +1024,7 @@ void Database::updateSetting(const QString &accID, bool value) {
 }
 
 bool Database::getSetting(const QString &accID, bool defaultValue) {
+    m_settings.sync();
     qDebug()<<"DATABASE getSettings called!";
     return m_settings.value("state_" + accID, defaultValue).toBool();
 }
@@ -1053,11 +1116,18 @@ void Database::onWhoamiFetched() {
             else if (bridgeName.contains("beeper", Qt::CaseInsensitive)) displayName = "Beeper";
 
             QString loginLabel;
+            QString bridgeSelfAvatar;
             QVariantMap bridgeObj = it.value().toMap();
             QVariantMap remoteState = bridgeObj.value("remoteState").toMap();
             for (QVariantMap::const_iterator rit = remoteState.begin(); rit != remoteState.end(); ++rit) {
                 QVariantMap rObj = rit.value().toMap();
                 QVariantMap rProf = rObj.value("remote_profile").toMap();
+                if (bridgeSelfAvatar.isEmpty()) {
+                    QString av = rProf.value("avatar").toString().trimmed();
+                    if (av.isEmpty()) av = rProf.value("avatar_url").toString().trimmed();
+                    if (av.isEmpty()) av = rProf.value("avatarURL").toString().trimmed();
+                    if (!av.isEmpty()) bridgeSelfAvatar = av;
+                }
                 QString phone = rProf.value("phone").toString().trimmed();
                 QString email = rProf.value("email").toString().trimmed();
                 QString uname = rProf.value("username").toString().trimmed();
@@ -1066,6 +1136,13 @@ void Database::onWhoamiFetched() {
                 if (!email.isEmpty()) { loginLabel = email; break; }
                 if (!uname.isEmpty()) { loginLabel = uname; break; }
                 if (!rname.isEmpty()) { loginLabel = rname; break; }
+            }
+            if (!bridgeSelfAvatar.isEmpty()) {
+                m_settings.setValue(bridgeName + "_selfAvatar", bridgeSelfAvatar);
+                QString selfUid = m_beeperAuth ? m_beeperAuth->userId() : "";
+                if (!selfUid.isEmpty()) {
+                    downloadAvatar(selfUid, bridgeSelfAvatar);
+                }
             }
             if (loginLabel.isEmpty()) loginLabel = m_beeperAuth->userId();
             qDebug() << "[DATABASE] Bridge" << bridgeName << "display:" << displayName << "loginLabel:" << loginLabel;
@@ -1450,7 +1527,7 @@ void Database::processNextBridgeGroupSync() {
 
     if (m_pendingWaGroupSync.targetBridges.isEmpty()) {
         if (m_pendingWaGroupSync.anyQueued) {
-            emit syncProgress("Groups queued, fetching chats...", 15);
+            emit syncProgress("Groups queued, fetching chats...", 10);
             QTimer::singleShot(4000, this, SLOT(continueInitialSyncAfterWaGroups()));
         } else {
             continueInitialSyncAfterWaGroups();
@@ -3743,16 +3820,23 @@ void Database::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal) {
     QObject* reply = sender();
     if (!reply) return;
 
-    qint64 expectedSize = (bytesTotal > 0) ? bytesTotal : reply->property("expectedSize").toLongLong();
-    if (expectedSize > 0) {
-        QString messageId = reply->property("messageId").toString();
-        if (messageId.isEmpty()) return;
+    QString messageId = reply->property("messageId").toString();
+    if (messageId.isEmpty()) return;
 
+    qint64 expectedSize = (bytesTotal > 0) ? bytesTotal : reply->property("expectedSize").toLongLong();
+    int progress = 0;
+    if (expectedSize > 0) {
         qint64 current = (bytesReceived > expectedSize) ? expectedSize : bytesReceived;
-        int progress = (int)((current * 99) / expectedSize);
+        progress = (int)((current * 99) / expectedSize);
         if (progress < 1 && bytesReceived > 0) progress = 1;
-        emit downloadProgress(messageId, progress);
+    } else if (bytesReceived > 0) {
+        // Chunked response without Content-Length or Matrix info.size: show monotonic progress
+        progress = 1 + (int)((94.0 * (double)bytesReceived) / ((double)bytesReceived + 262144.0));
+        if (progress > 95) progress = 95;
+    } else {
+        return;
     }
+    emit downloadProgress(messageId, progress);
 }
 
 void Database::openUrl(const QString &url) {
@@ -3781,11 +3865,15 @@ void Database::openLocation(double lat, double lon, const QString &label) {
 
 void Database::fetchLinkPreview(const QString &messageId, const QString &url) {
     if (messageId.isEmpty() || url.trimmed().isEmpty() || !m_modernHttp) return;
+    if (url.contains("://matrix.to/", Qt::CaseInsensitive)) return;
 
     bool isYouTubeUrl = !extractYouTubeVideoId(url).isEmpty();
     bool isTweetUrl = !extractTweetPath(url).isEmpty();
+    QString lowLink = url.toLower();
+    bool isFacebookUrl = lowLink.contains("facebook.com") || lowLink.contains("fb.watch") || lowLink.contains("instagram.com");
     QVariantMap cached = loadCachedLinkPreview(url);
     bool staleRichCache = (isYouTubeUrl && cached.value("imageUrl").toString().isEmpty())
+                       || (isFacebookUrl && cached.value("imageUrl").toString().isEmpty())
                        || (isTweetUrl && (cached.value("source").toString() != "fxtwitter" || cached.value("lpVersion").toInt() < 2));
 
     if (!cached.isEmpty() && !cached.value("title").toString().isEmpty() && !staleRichCache) {
@@ -3815,7 +3903,11 @@ void Database::fetchLinkPreview(const QString &messageId, const QString &url) {
     if (!qurl.isValid()) return;
 
     QMap<QString, QString> headers;
-    headers["User-Agent"] = "Mozilla/5.0 (compatible; BerryBeep/1.2; BlackBerry10)";
+    if (lowLink.contains("facebook.com") || lowLink.contains("fb.watch")) {
+        headers["User-Agent"] = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
+    } else {
+        headers["User-Agent"] = "Mozilla/5.0 (compatible; BerryBeep/1.2; BlackBerry10)";
+    }
     headers["Accept"] = (fetchMode == "html") ? "text/html,application/xhtml+xml" : "application/json";
     ModernHttpReply *reply = m_modernHttp->get(qurl, headers, 10);
     reply->setProperty("messageId", messageId);
@@ -4571,6 +4663,23 @@ QString Database::searchChatByPhone(const QString &searchTerm, const QString &ac
     return "";
 }
 
+QString Database::findMetaAiChatId(const QString &accountID) {
+    QSqlDatabase db = QSqlDatabase::database("chats_db_conn");
+    if (!db.isOpen()) return "";
+
+    QSqlQuery q(db);
+    q.prepare("SELECT id FROM chats WHERE accountID = ? AND ("
+              "participants_json LIKE '%bot-867051314767696%' OR "
+              "participants_json LIKE '%13135550002%' OR "
+              "LOWER(title) = 'meta ai') "
+              "ORDER BY lastActivity DESC LIMIT 1");
+    q.addBindValue(accountID);
+    if (q.exec() && q.next()) {
+        return q.value(0).toString();
+    }
+    return "";
+}
+
 QVariantList Database::getDeviceContacts(const QString &userFilter) {
     QVariantList combinedContacts;
     ContactService contactService;
@@ -4811,9 +4920,9 @@ bool Database::initContext() {
                     }
                 }
             }
-            q.exec("DELETE FROM chats WHERE type = 'single' AND ("
-                   "LOWER(title) LIKE '%bridge bot%' OR "
-                   "LOWER(title) LIKE '@%bot:%')");
+            // Fix WhatsApp Meta AI room title if mautrix-whatsapp saved it as "Unknown user"
+            q.exec("UPDATE chats SET title = 'Meta AI' WHERE (LOWER(title) = 'unknown user' OR title = '') "
+                   "AND (participants_json LIKE '%bot-867051314767696%' OR participants_json LIKE '%13135550002%')");
         }
     }
 
@@ -4926,7 +5035,8 @@ QString Database::formatMessageLinks(const QString& rawText) {
     formattedText.replace("&amp;lt;", "<").replace("&amp;gt;", ">")
                  .replace("&amp;quot;", "\"").replace("&amp;amp;", "&");
     formattedText.replace("&lt;", "<").replace("&gt;", ">")
-                 .replace("&quot;", "\"").replace("&nbsp;", " ");
+                 .replace("&quot;", "\"").replace("&nbsp;", " ")
+                 .replace("&#39;", "'").replace("&#x27;", "'").replace("&apos;", "'");
     formattedText.replace("&amp;", "&");
 
     // 3. ADIM: Satır Atlamalarını Standartlaştır
@@ -4946,6 +5056,8 @@ QString Database::formatMessageLinks(const QString& rawText) {
     formattedText.replace(QRegExp("[\r\n]+</code>"), "</code>");
 
     // 4. ADIM: HTML Etiketlerini ve Monospace Yapılarını Korumaya Al
+    formattedText.replace(QRegExp("<h[1-6][^>]*>", Qt::CaseInsensitive), "@@BOLD_S@@");
+    formattedText.replace(QRegExp("</h[1-6]>", Qt::CaseInsensitive), "@@BOLD_E@@\n");
     formattedText.replace("<strong>", "@@BOLD_S@@").replace("</strong>", "@@BOLD_E@@");
     formattedText.replace("<b>", "@@BOLD_S@@").replace("</b>", "@@BOLD_E@@");
     formattedText.replace("<em>", "@@ITALIC_S@@").replace("</em>", "@@ITALIC_E@@");
@@ -5020,14 +5132,14 @@ QString Database::formatMessageLinks(const QString& rawText) {
 
     formattedText.replace("@@DEL_S@@", "<span style=\"text-decoration: line-through;\">").replace("@@DEL_E@@", "</span>");
 
-    // Ham Markdown Backtick Dönüşümleri
-    //QRegExp codeBlockTriple("```([^`]+)```");
-    //codeBlockTriple.setMinimal(true);
-    //formattedText.replace(codeBlockTriple, "<span style=\"font-family:monospace;\">\\1</span>");
+    // Ham Markdown Backtick Dönüşümleri (HTML formatted_body olmayan düz metinler için)
+    QRegExp codeBlockTriple("```([^`]+)```");
+    codeBlockTriple.setMinimal(true);
+    formattedText.replace(codeBlockTriple, "<span style=\"font-family:monospace;\">\\1</span>");
 
-    //QRegExp codeBlockSingle("`([^`\\n]+)`");
-    //codeBlockSingle.setMinimal(true);
-    //formattedText.replace(codeBlockSingle, "<span style=\"font-family:monospace; background-color:rgba(0,0,0,0.12);\">\\1</span>");
+    QRegExp codeBlockSingle("`([^`\\n]+)`");
+    codeBlockSingle.setMinimal(true);
+    formattedText.replace(codeBlockSingle, "<span style=\"font-family:monospace; background-color:rgba(0,0,0,0.12);\">\\1</span>");
 
     // Bold / İtalik Markdown
     QRegExp boldDouble("\\*\\*([^\\*]+)\\*\\*");
@@ -5088,7 +5200,8 @@ QString Database::convertToPlainText(const QString& rawText) {
     plainText.remove("*").remove("_");
 
     // 4. HTML Escape Karakterlerini Geri Çevir
-    plainText.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"");
+    plainText.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+             .replace("&#39;", "'").replace("&#x27;", "'").replace("&apos;", "'");
 
     // 5. Satır Atlamalarını Boşluğa Çevir (Opsiyonel: Tek satır önizleme için)
     plainText.replace("\n", " ").replace("<br/>", " ").replace("<br>", " ");
@@ -6657,6 +6770,24 @@ void Database::startSyncLoop()
     if (!m_accessToken.isEmpty() && (waLogin.isEmpty() || waLogin.startsWith("@"))) {
         fetchAccounts();
     }
+    // Pre-fetch self Matrix profile avatar if not yet cached locally
+    if (!m_accessToken.isEmpty() && m_beeperAuth && !m_beeperAuth->userId().isEmpty()) {
+        QString selfId = m_beeperAuth->userId();
+        bool hasSelfAv = false;
+        QSqlDatabase avDb = QSqlDatabase::database("avatars_db_conn");
+        if (avDb.isOpen()) {
+            QSqlQuery aq(avDb);
+            aq.prepare("SELECT localURL FROM chat_avatars WHERE chatID = ? LIMIT 1");
+            aq.addBindValue(selfId);
+            if (aq.exec() && aq.next()) {
+                QString lp = aq.value(0).toString();
+                if (!lp.isEmpty() && QFile::exists(lp)) hasSelfAv = true;
+            }
+        }
+        if (!hasSelfAv) {
+            fetchAndDownloadSelfAvatar("", selfId);
+        }
+    }
     performPeriodicSync();
     m_syncTimer->start(60000);
 }
@@ -6671,6 +6802,28 @@ void Database::resumeSyncing()
 {
     qDebug() << "[DATABASE] Resuming sync loop";
     if (m_syncTimer) m_syncTimer->start();
+}
+
+void Database::refreshCardConnections(const QString &chatID)
+{
+    qDebug() << "[DATABASE] Refreshing pooled Hub Card DB connections & crypto keys for chat:" << chatID;
+    m_settings.sync();
+    m_url = m_settings.value("matrixHomeserver", m_settings.value("serverUrl")).toString();
+    m_accessToken = m_settings.value("matrixAccessToken", m_settings.value("accessToken")).toString();
+
+    initContext();
+    initAvatarDatabase();
+
+    if (m_matrixCrypto) {
+        m_matrixCrypto->setCredentials(m_url, m_accessToken, m_beeperAuth->userId(), m_beeperAuth->deviceId());
+        m_matrixCrypto->loadCachedKeysFromDb();
+    }
+    if (m_matrixSync) {
+        m_matrixSync->setCredentials(m_url, m_accessToken, m_beeperAuth->userId());
+        if (!chatID.isEmpty()) {
+            m_matrixSync->clearFetchedRoom(chatID);
+        }
+    }
 }
 
 void Database::performPeriodicSync()
@@ -8351,28 +8504,45 @@ QVariantList Database::getChatParticipants(const QString &chatID, const QString 
         QString partImgUrl = participant["imgURL"].toString();
         QString partID = participant["id"].toString();
 
+        // Hide Beeper's internal bridge bot accounts (e.g. @whatsappbot:beeper.local) from Chat Info member list
+        QString lowPartID = partID.toLower();
+        if (!isSelf && (lowPartID.endsWith("bot:beeper.local") || lowPartID.endsWith("bot:beeper.com"))) {
+            continue;
+        }
+
         // 1. isSelf: true olan kişi için özel işlemler
         if (isSelf) {
             participant["fullName"] = "You";
+            participant["imgURL"] = "";
 
-            // Kendi ID'miz veya telefonumuz üzerinden avatarı bulmaya çalışalım
-            QString selfLookupID = phoneNumber;
-            if (selfLookupID.startsWith("+")) selfLookupID.remove(0, 1);
-            if (selfLookupID.isEmpty()) selfLookupID = partID;
+            QString selfMatrixId = m_beeperAuth ? m_beeperAuth->userId() : "";
+            QString selfLookupID = !partID.isEmpty() ? partID : selfMatrixId;
+            if (selfLookupID.isEmpty()) {
+                selfLookupID = phoneNumber;
+                if (selfLookupID.startsWith("+")) selfLookupID.remove(0, 1);
+            }
 
-            if (avatarDbOpen && !selfLookupID.isEmpty()) {
-                avatarQuery.bindValue(0, selfLookupID);
-                if (avatarQuery.exec() && avatarQuery.next()) {
-                    QString cachedLocalUrl = avatarQuery.value(1).toString();
-                    if (!cachedLocalUrl.isEmpty() && QFile::exists(cachedLocalUrl)) {
-                        participant["imgURL"] = "file://" + cachedLocalUrl;
+            bool foundLocalSelf = false;
+            if (avatarDbOpen) {
+                QStringList lookupKeys;
+                if (!selfLookupID.isEmpty()) lookupKeys << selfLookupID;
+                if (!selfMatrixId.isEmpty() && !lookupKeys.contains(selfMatrixId)) lookupKeys << selfMatrixId;
+                for (int lk = 0; lk < lookupKeys.size() && !foundLocalSelf; ++lk) {
+                    avatarQuery.bindValue(0, lookupKeys.at(lk));
+                    if (avatarQuery.exec() && avatarQuery.next()) {
+                        QString cachedLocalUrl = avatarQuery.value(1).toString();
+                        if (!cachedLocalUrl.isEmpty() && QFile::exists(cachedLocalUrl)) {
+                            participant["imgURL"] = "file://" + cachedLocalUrl;
+                            foundLocalSelf = true;
+                        }
                     }
-                } else if (!accountID.isEmpty()) {
-                    // Eğer veritabanında yoksa, belirttiğiniz API sorgusu ile kendimizinkini çekebiliriz
-                    // Örn: /v1/accounts/{accountID}/contacts/list?limit=1
-                    // Bu senkron veya asenkron bir ağ isteği tetikleyebilir ya da veritabanından çekilebilir.
+                }
+            }
+            if (!foundLocalSelf) {
+                if (!partImgUrl.isEmpty() && !selfLookupID.isEmpty()) {
+                    downloadAvatar(selfLookupID, partImgUrl);
+                } else if (!selfLookupID.isEmpty()) {
                     fetchAndDownloadSelfAvatar(accountID, selfLookupID);
-                    qDebug() << "[AVATAR CHECK] Self kullanıcı için chat_avatars tablosunda kayıt bulunamadı.";
                 }
             }
         } else {
@@ -8430,69 +8600,106 @@ QVariantList Database::getChatParticipants(const QString &chatID, const QString 
 }
 
 void Database::fetchAndDownloadSelfAvatar(const QString &accountID, const QString &queryId) {
-    if (accountID.isEmpty() || queryId.isEmpty()) return;
+    if (!m_modernHttp || m_accessToken.isEmpty()) return;
 
-    QUrl url(m_url + "/v1/accounts/" + accountID + "/contacts/list");
-    url.addQueryItem("limit", "1");
+    QString selfUserId = m_beeperAuth ? m_beeperAuth->userId() : "";
+    if (selfUserId.isEmpty()) selfUserId = queryId;
+    if (selfUserId.isEmpty()) return;
 
-    QNetworkRequest request(url);
-    request.setRawHeader("Authorization", "Bearer " + m_accessToken.toLatin1());
+    QString targetKey = !queryId.isEmpty() ? queryId : selfUserId;
 
-    QNetworkReply *reply = m_netManager->get(request);
+    // 1. Check cached bridge self avatar from /whoami first
+    if (!accountID.isEmpty()) {
+        QString cachedAv = m_settings.value("network_mapping/" + accountID + "_selfAvatar", "").toString().trimmed();
+        if (!cachedAv.isEmpty()) {
+            downloadAvatar(targetKey, cachedAv);
+            if (selfUserId != targetKey) downloadAvatar(selfUserId, cachedAv);
+            return;
+        }
+    }
+
+    // 2. Query Beeper /whoami for bridge remote_profile avatar (works even when Matrix @user:beeper.com has no avatar_url)
+    QUrl url("https://api.beeper.com/whoami");
+    QMap<QString, QString> headers;
+    headers["Authorization"] = "Bearer " + m_accessToken;
+    headers["Accept"] = "application/json";
+
+    ModernHttpReply *reply = m_modernHttp->get(url, headers, 20);
     if (!reply) return;
 
-    // Hedef ID'yi property olarak mühürlüyoruz ki dönüşte hangi ID için geldiğini bilelim
     reply->setProperty("targetAccountID", accountID);
-    reply->setProperty("targetQueryID", queryId);
+    reply->setProperty("targetQueryID", targetKey);
+    reply->setProperty("selfUserId", selfUserId);
 
     connect(reply, SIGNAL(finished()), this, SLOT(onSelfAvatarFetched()));
 }
 
 void Database::onSelfAvatarFetched() {
-    QNetworkReply *reply = qobject_cast<QNetworkReply*>(sender());
+    ModernHttpReply *reply = qobject_cast<ModernHttpReply*>(sender());
     if (!reply) return;
+    int statusCode = reply->statusCode();
+    QByteArray responseData = reply->readAll();
+    QString targetAccountID = reply->property("targetAccountID").toString();
+    QString targetQueryID = reply->property("targetQueryID").toString();
+    QString selfUserId = reply->property("selfUserId").toString();
     reply->deleteLater();
 
-    if (reply->error() != QNetworkReply::NoError) {
-        qWarning() << "[DATABASE] Self avatar fetch error:" << reply->errorString();
+    if (statusCode < 200 || statusCode >= 300) {
+        qWarning() << "[DATABASE] Self avatar /whoami HTTP error:" << statusCode << responseData.left(200);
         return;
     }
 
-    QString targetQueryID = reply->property("targetQueryID").toString();
-    QByteArray responseData = reply->readAll();
-
     bb::data::JsonDataAccess jda;
     QVariantMap root = jda.loadFromBuffer(responseData).toMap();
-
     if (jda.hasError()) {
         qWarning() << "[DATABASE] Self avatar JSON Parse Error";
         return;
     }
 
-    QVariantList items = root["items"].toList();
-    if (items.isEmpty()) {
-        qWarning() << "[DATABASE] Self avatar için eşleşen contact bulunamadı.";
+    QVariantMap userMap = root.value("user").toMap();
+    QVariantMap bridges = userMap.value("bridges").toMap();
+    QString chosenAvatar;
+    QString fallbackAvatar;
+
+    for (QVariantMap::const_iterator it = bridges.begin(); it != bridges.end(); ++it) {
+        QString bName = it.key();
+        QVariantMap remoteState = it.value().toMap().value("remoteState").toMap();
+        for (QVariantMap::const_iterator rit = remoteState.begin(); rit != remoteState.end(); ++rit) {
+            QVariantMap rProf = rit.value().toMap().value("remote_profile").toMap();
+            QString av = rProf.value("avatar").toString().trimmed();
+            if (av.isEmpty()) av = rProf.value("avatar_url").toString().trimmed();
+            if (av.isEmpty()) av = rProf.value("avatarURL").toString().trimmed();
+            if (!av.isEmpty()) {
+                m_settings.setValue("network_mapping/" + bName + "_selfAvatar", av);
+                if (!targetAccountID.isEmpty() && bName.compare(targetAccountID, Qt::CaseInsensitive) == 0) {
+                    chosenAvatar = av;
+                } else if (fallbackAvatar.isEmpty()) {
+                    fallbackAvatar = av;
+                }
+            }
+        }
+    }
+
+    if (chosenAvatar.isEmpty()) chosenAvatar = fallbackAvatar;
+    if (chosenAvatar.isEmpty()) {
+        QString userAv = userMap.value("avatar").toString().trimmed();
+        if (userAv.isEmpty()) userAv = userMap.value("avatar_url").toString().trimmed();
+        if (userAv.isEmpty()) userAv = userMap.value("avatarURL").toString().trimmed();
+        chosenAvatar = userAv;
+    }
+
+    if (chosenAvatar.isEmpty()) {
+        qDebug() << "[DATABASE] Self avatar not found in /whoami bridges. User keys:" << userMap.keys();
         return;
     }
 
-    // İlk eşleşen öğeyi alıyoruz
-    QVariantMap contact = items[0].toMap();
-    QString remoteImgUrl = contact["imgURL"].toString();
-
-    if (!remoteImgUrl.isEmpty() && !targetQueryID.isEmpty()) {
-        qDebug() << "[DATABASE] Self avatar URL bulundu, indirme başlatılıyor. ID:" << targetQueryID << "| URL:" << remoteImgUrl;
-
-        // chat_avatars tablosuna kayıt atıp downloadAvatar çağırıyoruz
-        QSqlDatabase avatarDb = QSqlDatabase::database("avatars_db_conn");
-        if (avatarDb.isOpen()) {
-            QSqlQuery insertQuery(avatarDb);
-            insertQuery.prepare("INSERT OR REPLACE INTO chat_avatars (chatID, imgURL, localURL) VALUES (?, ?, '')");
-            insertQuery.addBindValue(targetQueryID);
-            insertQuery.addBindValue(remoteImgUrl);
-            insertQuery.exec();
+    QString key = !targetQueryID.isEmpty() ? targetQueryID : selfUserId;
+    if (!key.isEmpty()) {
+        qDebug() << "[DATABASE] Self avatar URL found via /whoami. ID:" << key << "| URL:" << chosenAvatar;
+        downloadAvatar(key, chosenAvatar);
+        if (!selfUserId.isEmpty() && selfUserId != key) {
+            downloadAvatar(selfUserId, chosenAvatar);
         }
-
-        downloadAvatar(targetQueryID, remoteImgUrl);
     }
 }
 
@@ -9295,6 +9502,17 @@ QVariantMap Database::getMessageReactionsDetails(const QString &chatID, const QS
                     localAvatarUrl = "file://" + lp;
                 }
             }
+            if (localAvatarUrl.isEmpty() && isSelf && !selfMatrixId.isEmpty() && selfMatrixId != pid) {
+                QSqlQuery aqSelf(avatarDb);
+                aqSelf.prepare("SELECT localURL FROM chat_avatars WHERE chatID = ? LIMIT 1");
+                aqSelf.addBindValue(selfMatrixId);
+                if (aqSelf.exec() && aqSelf.next()) {
+                    QString lp = aqSelf.value(0).toString();
+                    if (!lp.isEmpty() && QFile::exists(lp)) {
+                        localAvatarUrl = "file://" + lp;
+                    }
+                }
+            }
             if (localAvatarUrl.isEmpty() && !remoteAvatarUrl.isEmpty()) {
                 QSqlQuery aq2(avatarDb);
                 aq2.prepare("SELECT localURL FROM chat_avatars WHERE imgURL = ? LIMIT 1");
@@ -9307,8 +9525,12 @@ QVariantMap Database::getMessageReactionsDetails(const QString &chatID, const QS
                 }
             }
         }
-        if (localAvatarUrl.isEmpty() && !pid.isEmpty() && !remoteAvatarUrl.isEmpty()) {
-            downloadAvatar(pid, remoteAvatarUrl);
+        if (localAvatarUrl.isEmpty() && !pid.isEmpty()) {
+            if (!remoteAvatarUrl.isEmpty()) {
+                downloadAvatar(pid, remoteAvatarUrl);
+            } else if (isSelf) {
+                fetchAndDownloadSelfAvatar("", pid);
+            }
         }
 
         QVariantMap item;

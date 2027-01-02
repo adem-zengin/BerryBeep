@@ -28,6 +28,7 @@ public:
 
     // Fetch recent messages for a specific room on demand
     void fetchRoomMessages(const QString &roomId, const QString &accountId, int limit = 50);
+    void clearFetchedRoom(const QString &roomId) { m_fetchedRooms.remove(roomId); }
     // Fetch older messages backwards using saved Matrix pagination end token
     void fetchOlderMessages(const QString &roomId, const QString &accountId, int limit = 40);
     bool hasMoreRoomMessages(const QString &roomId) const;

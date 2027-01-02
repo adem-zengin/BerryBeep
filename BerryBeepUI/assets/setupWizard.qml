@@ -170,7 +170,9 @@ NavigationPane {
     function onSyncProgressHandler(message, progress) {
         isSyncing = true;
         isBusy = false;
-        syncProgressIndicator.value = progress;
+        if (progress > syncProgressIndicator.value) {
+            syncProgressIndicator.value = progress;
+        }
         setStatus(message, false);
     }
 

@@ -76,6 +76,7 @@ ApplicationUI::ApplicationUI() :
         m_invokeManager(new InvokeManager(this)),
         m_uiWatcher(new QFileSystemWatcher(this)),
         m_dbUpdateTrigger(0),
+        m_database(0),
         m_activeFramePrivacy(false),
         m_isThumbnail(false),
         m_activeFrameIndex(0),
@@ -137,7 +138,8 @@ ApplicationUI::ApplicationUI() :
 
     // Make app available to the qml.
     qml->setContextProperty("app", this);
-    Database *dat = new Database(this);
+    m_database = new Database(this);
+    Database *dat = m_database;
     qml->setContextProperty("dat", dat);
     ScreenManager *screenManager = new ScreenManager(this);
     qml->setContextProperty("screenManager", screenManager);
@@ -202,6 +204,9 @@ void ApplicationUI::onInvoked(const bb::system::InvokeRequest &request)
 
         if (!accountId.isEmpty()) {
             qDebug() << "[INVOKE] Başarıyla çözüldü -> Hesap:" << accountId << "Sohbet:" << chatId;
+            if (m_isCardMode && m_database) {
+                m_database->refreshCardConnections(chatId);
+            }
             m_pendingAccountId = accountId;
             m_pendingChatId = chatId;
             emit openChatRequested(accountId, chatId);
@@ -217,6 +222,9 @@ void ApplicationUI::onInvoked(const bb::system::InvokeRequest &request)
 
         qDebug() << "[INVOKE] Hub VIEW -> account:" << accountId << "chat:" << chatId;
         if (!accountId.isEmpty() && !chatId.isEmpty()) {
+            if (m_isCardMode && m_database) {
+                m_database->refreshCardConnections(chatId);
+            }
             m_pendingAccountId = accountId;
             m_pendingChatId = chatId;
             emit openChatRequested(accountId, chatId);

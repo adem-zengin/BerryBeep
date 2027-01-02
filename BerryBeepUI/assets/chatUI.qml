@@ -156,7 +156,7 @@ Page {
         if (!msg || !msg.id) return;
         if (msg.hasLinkPreview && msg.linkUrl) {
             var lowUrl = msg.linkUrl.toLowerCase();
-            var isRichSite = (lowUrl.indexOf("youtube.com") !== -1 || lowUrl.indexOf("youtu.be") !== -1 || lowUrl.indexOf("x.com/") !== -1 || lowUrl.indexOf("twitter.com/") !== -1);
+            var isRichSite = (lowUrl.indexOf("youtube.com") !== -1 || lowUrl.indexOf("youtu.be") !== -1 || lowUrl.indexOf("x.com/") !== -1 || lowUrl.indexOf("twitter.com/") !== -1 || lowUrl.indexOf("facebook.com") !== -1 || lowUrl.indexOf("fb.watch") !== -1 || lowUrl.indexOf("instagram.com") !== -1);
             var noLocalImg = (!msg.linkPreviewImage || msg.linkPreviewImage === "");
             var needsLp = (msg.linkNeedsUpgrade === true) || (!msg.linkTitle || msg.linkTitle === "") || (noLocalImg && ((msg.linkImageUrl && msg.linkImageUrl !== "") || isRichSite));
             if (needsLp && !requestedStickers["lp_" + msg.id]) {
@@ -1080,8 +1080,8 @@ Page {
                 }
                 Container {
                     visible: !isSearchMode
-                    // Profil resmi arka planı primary color olsun
-                    background: Color.create(avatarColor)
+                    // Profil resmi yoksa arka plan primary color olsun
+                    background: (!avatarUrl || avatarUrl === "") ? Color.create(avatarColor) : Color.Transparent
                     minWidth: ui.sdu(8.0)
                     preferredWidth: ui.sdu(8.0)
                     layout: DockLayout {}
@@ -3760,7 +3760,7 @@ Page {
                                             spaceQuota: -1
                                         }
                                         layout: DockLayout {}
-                                        background: Color.create("#2b6cb0")
+                                        background: (!ListItemData.avatarUrl || ListItemData.avatarUrl === "") ? Color.create("#2b6cb0") : Color.Transparent
 
                                         Label {
                                             visible: !ListItemData.avatarUrl || ListItemData.avatarUrl === ""

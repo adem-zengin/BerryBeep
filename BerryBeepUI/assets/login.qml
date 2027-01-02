@@ -74,7 +74,9 @@ NavigationPane {
         syncStatusLabel.visible = true;
         syncStatusLabel.text = message;
         syncProgressIndicator.visible = true;
-        syncProgressIndicator.value = progress;
+        if (progress > syncProgressIndicator.value) {
+            syncProgressIndicator.value = progress;
+        }
         busyIndicator.running = false;
     }
 

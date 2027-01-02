@@ -35,6 +35,7 @@ namespace bb {
 class QTranslator;
 class QTimer;
 class ModernHttpClient;
+class Database;
 
 /*!
  * @brief Application UI object
@@ -152,6 +153,7 @@ private:
     bool m_isCardMode;
     QSettings m_settings;
     ModernHttpClient* m_modernHttp;
+    Database* m_database;
     bool isVersionGreater(const QString& current, const QString& latest);
     QString formatMarkdownToHtml(const QString& markdown);
     void runSelfUpdateWorker(QString downloadUrl, qint64 expectedSize);

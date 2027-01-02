@@ -81,6 +81,11 @@ Page {
     
     function onChatCreatedErrorHandler(statusCode, errorString) {
         console.log("Error code: " + statusCode + " | Details: " + errorString);
+        if (pendingChatName === "Meta AI" && pendingChatPhone === "@whatsapp_bot-867051314767696:beeper.local") {
+            pendingChatPhone = "+13135550002";
+            dat.createChat(accountID, "+13135550002", "single", "");
+            return;
+        }
         searchAct.running = false;
         
         // Clear memory on error
@@ -206,6 +211,63 @@ Page {
         }
         
         
+        Container {
+            id: metaAiShortcut
+            visible: accountID.toLowerCase().indexOf("whatsapp") !== -1 && (
+                searchField.text.trim() === "" ||
+                "meta ai".indexOf(searchField.text.trim().toLowerCase()) !== -1
+            )
+            horizontalAlignment: HorizontalAlignment.Fill
+            leftPadding: ui.du(1.5)
+            rightPadding: ui.du(1.5)
+            topPadding: ui.du(1.8)
+            bottomPadding: ui.du(1.8)
+            topMargin: ui.du(1.0)
+            bottomMargin: ui.du(0.5)
+            background: darkTheme ? Color.create("#1A1F29") : Color.create("#F2F6FC")
+            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+            gestureHandlers: [
+                TapHandler {
+                    onTapped: {
+                        var metaId = dat.findMetaAiChatId(accountID);
+                        if (metaId && metaId !== "") {
+                            var info = dat.getChatInfoForCard(accountID, metaId);
+                            var av = (info && info.avatarUrl) ? info.avatarUrl : "";
+                            openChatPage("Meta AI", metaId, "single", av, false);
+                        } else {
+                            contactsList.processDirectChat("Meta AI", "@whatsapp_bot-867051314767696:beeper.local", "");
+                        }
+                    }
+                }
+            ]
+            ImageView {
+                imageSource: "asset:///images/ic_meta_ai.png"
+                preferredWidth: ui.du(7.5)
+                preferredHeight: ui.du(7.5)
+                scalingMethod: ScalingMethod.AspectFit
+                verticalAlignment: VerticalAlignment.Center
+                rightMargin: ui.du(2.2)
+            }
+            Container {
+                layout: StackLayout {}
+                verticalAlignment: VerticalAlignment.Center
+                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                Label {
+                    text: "Meta AI"
+                    textStyle.fontWeight: FontWeight.W500
+                    textStyle.fontSize: FontSize.Medium
+                    textStyle.color: darkTheme ? Color.White : Color.Black
+                    bottomMargin: 0
+                }
+                Label {
+                    text: "Ask Meta AI anything"
+                    textStyle.fontSize: FontSize.XSmall
+                    textStyle.color: darkTheme ? Color.create("#9AA5B1") : Color.create("#556677")
+                    topMargin: 0
+                }
+            }
+        }
+
         ListView {
             id: contactsList
             property variant rootPage: contactsPage  

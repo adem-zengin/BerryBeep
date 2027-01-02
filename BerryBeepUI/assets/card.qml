@@ -92,6 +92,7 @@ NavigationPane {
         }
 
         if (currentChatPage && currentChatId === cID) {
+            dat.markChatAsRead(accID, cID);
             currentChatPage.loadMessages();
             return;
         }
